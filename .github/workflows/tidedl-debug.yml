@@ -25,6 +25,12 @@ jobs:
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          # 注意：不要用该 action 默认的 packages（默认含已下架的 tools 包，
+          # sdkmanager 会报 Failed to find package 'tools' 并以 exit 1 失败）。
+          # 只装构建真正需要的包；其余（cmdline-tools 等）用 runner 预装的。
+          packages: platform-tools platforms;android-35 build-tools;35.0.0
+          accept-android-sdk-licenses: true
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v3
