@@ -28,7 +28,7 @@ import androidx.compose.ui.unit.dp
 import com.tidedl.app.ui.common.LocalDarkTheme
 import com.tidedl.app.ui.common.SettingsProvider
 import com.tidedl.app.ui.component.FilledButtonWithIcon
-import com.tidedl.app.ui.theme.SealTheme
+import com.tidedl.app.ui.theme.TideDLTheme
 
 class CrashReportActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -38,7 +38,7 @@ class CrashReportActivity : ComponentActivity() {
 
         setContent {
             SettingsProvider(WindowWidthSizeClass.Compact) {
-                SealTheme(
+                TideDLTheme(
                     darkTheme = LocalDarkTheme.current.isDarkTheme(),
                     isHighContrastModeEnabled = LocalDarkTheme.current.isHighContrastModeEnabled,
                 ) {

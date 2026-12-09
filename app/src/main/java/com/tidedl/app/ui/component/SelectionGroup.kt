@@ -36,7 +36,7 @@ import androidx.compose.ui.graphics.takeOrElse
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.tidedl.app.ui.common.LocalFixedColorRoles
-import com.tidedl.app.ui.theme.SealTheme
+import com.tidedl.app.ui.theme.TideDLTheme
 
 @Composable
 fun SelectionGroupRow(
@@ -188,7 +188,7 @@ data class SelectionGroupItemColors(
 @Preview
 @Composable
 private fun Preview() {
-    SealTheme {
+    TideDLTheme {
         Surface {
             var selected by remember { mutableIntStateOf(0) }
             val itemSet = setOf("All", "Downloaded", "Canceled", "Finished")

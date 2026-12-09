@@ -13,7 +13,7 @@ import com.tidedl.app.ui.common.LocalDarkTheme
 import com.tidedl.app.ui.common.SettingsProvider
 import com.tidedl.app.ui.page.AppEntry
 import com.tidedl.app.ui.page.downloadv2.configure.DownloadDialogViewModel
-import com.tidedl.app.ui.theme.SealTheme
+import com.tidedl.app.ui.theme.TideDLTheme
 import com.tidedl.app.util.PreferenceUtil
 import com.tidedl.app.util.matchUrlFromSharedText
 import com.tidedl.app.util.setLanguage
@@ -38,7 +38,7 @@ class MainActivity : AppCompatActivity() {
             KoinContext {
                 val windowSizeClass = calculateWindowSizeClass(this)
                 SettingsProvider(windowWidthSizeClass = windowSizeClass.widthSizeClass) {
-                    SealTheme(
+                    TideDLTheme(
                         darkTheme = LocalDarkTheme.current.isDarkTheme(),
                         isHighContrastModeEnabled = LocalDarkTheme.current.isHighContrastModeEnabled,
                     ) {

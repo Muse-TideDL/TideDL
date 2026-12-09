@@ -84,9 +84,9 @@ import com.tidedl.app.ui.component.HelpDialog
 import com.tidedl.app.ui.component.PasteFromClipBoardButton
 import com.tidedl.app.ui.component.PreferenceItemVariant
 import com.tidedl.app.ui.component.PreferenceSwitchWithContainer
-import com.tidedl.app.ui.component.SealDialog
+import com.tidedl.app.ui.component.TideDLDialog
 import com.tidedl.app.ui.component.TextButtonWithIcon
-import com.tidedl.app.ui.theme.SealTheme
+import com.tidedl.app.ui.theme.TideDLTheme
 import com.tidedl.app.ui.theme.generateLabelColor
 import com.tidedl.app.util.COOKIES
 import com.tidedl.app.util.PreferenceUtil.getBoolean
@@ -418,7 +418,7 @@ fun CookiesQuickSettingsDialog(
     isCookiesEnabled: Boolean = false,
     onCookiesToggled: (Boolean) -> Unit = {},
 ) {
-    SealDialog(
+    TideDLDialog(
         onDismissRequest = onDismissRequest,
         confirmButton = {
             ConfirmButton(
@@ -491,7 +491,7 @@ fun CookiesQuickSettingsDialog(
 @Preview(name = "Dark Mode", uiMode = Configuration.UI_MODE_NIGHT_YES)
 @Composable
 private fun CookiesQuickSettingsDialogPreview() {
-    SealTheme {
+    TideDLTheme {
         var isCookiesEnabled by remember { mutableStateOf(false) }
         CookiesQuickSettingsDialog(
             cookieProfiles =

@@ -49,7 +49,7 @@ import com.tidedl.app.ui.component.PreferenceSingleChoiceItem
 import com.tidedl.app.ui.component.PreferenceSubtitle
 import com.tidedl.app.ui.component.PreferencesHintCard
 import com.tidedl.app.ui.page.settings.about.weblate
-import com.tidedl.app.ui.theme.SealTheme
+import com.tidedl.app.ui.theme.TideDLTheme
 import com.tidedl.app.util.LocaleLanguageCodeMap
 import com.tidedl.app.util.PreferenceUtil
 import com.tidedl.app.util.setLanguage
@@ -261,7 +261,7 @@ private fun LanguagePageImpl(
 private fun LanguagePagePreview() {
     var language by remember { mutableStateOf(Locale.JAPANESE) }
     val map = setOf(Locale.forLanguageTag("en-US"))
-    SealTheme {
+    TideDLTheme {
         LanguagePageImpl(
             suggestedLocales = map,
             otherLocales = map + Locale.forLanguageTag("ja-JP"),

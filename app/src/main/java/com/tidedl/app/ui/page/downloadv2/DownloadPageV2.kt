@@ -103,7 +103,7 @@ import com.tidedl.app.ui.common.HapticFeedback.slightHapticFeedback
 import com.tidedl.app.ui.common.LocalDarkTheme
 import com.tidedl.app.ui.common.LocalFixedColorRoles
 import com.tidedl.app.ui.common.LocalWindowWidthState
-import com.tidedl.app.ui.component.SealModalBottomSheet
+import com.tidedl.app.ui.component.TideDLModalBottomSheet
 import com.tidedl.app.ui.component.SelectionGroupDefaults
 import com.tidedl.app.ui.component.SelectionGroupItem
 import com.tidedl.app.ui.component.SelectionGroupRow
@@ -116,7 +116,7 @@ import com.tidedl.app.ui.page.downloadv2.configure.PlaylistSelectionPage
 import com.tidedl.app.ui.page.downloadv2.configure.PreferencesMock
 import com.tidedl.app.ui.svg.DynamicColorImageVectors
 import com.tidedl.app.ui.svg.drawablevectors.download
-import com.tidedl.app.ui.theme.SealTheme
+import com.tidedl.app.ui.theme.TideDLTheme
 import com.tidedl.app.util.DownloadUtil
 import com.tidedl.app.util.FileUtil
 import com.tidedl.app.util.getErrorReport
@@ -544,7 +544,7 @@ fun DownloadPageImplV2(
     if (selectedTask != null) {
         val task = selectedTask!!
         val (downloadState, _, viewState) = taskDownloadStateMap[task] ?: return
-        SealModalBottomSheet(
+        TideDLModalBottomSheet(
             sheetState = sheetState,
             contentPadding = PaddingValues(),
             onDismissRequest = {
@@ -832,7 +832,7 @@ internal class DownloadPageV2Test {
     private fun Preview() {
 
         val downloader: DownloaderV2 = mockDownloader
-        SealTheme {
+        TideDLTheme {
             Column() {
                 DownloadPageImplV2(
                     taskDownloadStateMap = downloader.getTaskStateMap(),

@@ -41,7 +41,7 @@ import com.tidedl.app.ui.common.booleanState
 import com.tidedl.app.ui.common.intState
 import com.tidedl.app.ui.component.ConfirmButton
 import com.tidedl.app.ui.component.DismissButton
-import com.tidedl.app.ui.component.SealDialog
+import com.tidedl.app.ui.component.TideDLDialog
 import com.tidedl.app.util.PreferenceStrings.getUpdateIntervalText
 import com.tidedl.app.util.PreferenceUtil.getLong
 import com.tidedl.app.util.PreferenceUtil.updateBoolean
@@ -101,7 +101,7 @@ fun YtdlpUpdateChannelDialog(modifier: Modifier = Modifier, onDismissRequest: ()
     var ytdlpAutoUpdate by YT_DLP_AUTO_UPDATE.booleanState
     var updateInterval by remember { mutableLongStateOf(YT_DLP_UPDATE_INTERVAL.getLong()) }
 
-    SealDialog(
+    TideDLDialog(
         modifier = modifier,
         onDismissRequest = onDismissRequest,
         confirmButton = {

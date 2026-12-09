@@ -58,8 +58,8 @@ import com.tidedl.app.download.DownloaderV2
 import com.tidedl.app.download.TaskFactory
 import com.tidedl.app.ui.common.HapticFeedback.slightHapticFeedback
 import com.tidedl.app.ui.component.PlaylistItem
-import com.tidedl.app.ui.component.SealModalBottomSheet
-import com.tidedl.app.ui.component.SealModalBottomSheetM2Variant
+import com.tidedl.app.ui.component.TideDLModalBottomSheet
+import com.tidedl.app.ui.component.TideDLModalBottomSheetM2Variant
 import com.tidedl.app.ui.page.download.PlaylistSelectionDialog
 import com.tidedl.app.ui.page.downloadv2.configure.DownloadDialogViewModel.SelectionState
 import com.tidedl.app.ui.page.settings.format.AudioQuickSettingsDialog
@@ -115,7 +115,7 @@ fun PlaylistSelectionPage(
 
     val configureSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-    SealModalBottomSheetM2Variant(sheetState = sheetState, sheetGesturesEnabled = false) {
+    TideDLModalBottomSheetM2Variant(sheetState = sheetState, sheetGesturesEnabled = false) {
         PlaylistSelectionPageImpl(result = state.result, onDismissRequest = onBack) {
             taskList = it
             showConfigurationSheet = true
@@ -130,7 +130,7 @@ fun PlaylistSelectionPage(
 
     if (showConfigurationSheet) {
 
-        SealModalBottomSheet(
+        TideDLModalBottomSheet(
             sheetState = configureSheetState,
             contentPadding = PaddingValues(),
             onDismissRequest = onDismissConfigurationSheet,

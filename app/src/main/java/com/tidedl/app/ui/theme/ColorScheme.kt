@@ -156,7 +156,8 @@ data class FixedColorRoles(
     }
 }
 
-const val DEFAULT_SEED_COLOR = 0xa3d48d
+/** TideDL brand seed color: ocean blue (replaces Seal green 0xa3d48d). */
+const val DEFAULT_SEED_COLOR = 0x2f7fc1
 
 /**
  * @return a [Color] generated using [Hct] algorithm, harmonized with `primary` color

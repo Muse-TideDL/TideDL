@@ -87,15 +87,15 @@ import com.tidedl.app.ui.component.FormatItem
 import com.tidedl.app.ui.component.FormatSubtitle
 import com.tidedl.app.ui.component.FormatVideoPreview
 import com.tidedl.app.ui.component.PreferenceInfo
-import com.tidedl.app.ui.component.SealDialog
-import com.tidedl.app.ui.component.SealSearchBar
+import com.tidedl.app.ui.component.TideDLDialog
+import com.tidedl.app.ui.component.TideDLSearchBar
 import com.tidedl.app.ui.component.SuggestedFormatItem
 import com.tidedl.app.ui.component.TextButtonWithIcon
 import com.tidedl.app.ui.component.VideoFilterChip
 import com.tidedl.app.ui.page.download.VideoClipDialog
 import com.tidedl.app.ui.page.download.VideoSelectionSlider
 import com.tidedl.app.ui.page.settings.general.DialogCheckBoxItem
-import com.tidedl.app.ui.theme.SealTheme
+import com.tidedl.app.ui.theme.TideDLTheme
 import com.tidedl.app.ui.theme.generateLabelColor
 import com.tidedl.app.util.DownloadUtil
 import com.tidedl.app.util.EXTRACT_AUDIO
@@ -356,7 +356,7 @@ fun FormatPagePreview() {
                 },
             duration = 180.0,
         )
-    SealTheme {
+    TideDLTheme {
         FormatPageImpl(
             videoInfo = videoInfo,
             isClippingAvailable = true,
@@ -876,7 +876,7 @@ private fun RenameDialog(
     onConfirm: (String) -> Unit,
 ) {
     var filename by remember { mutableStateOf(initialValue) }
-    SealDialog(
+    TideDLDialog(
         onDismissRequest = onDismissRequest,
         confirmButton = {
             ConfirmButton {
@@ -975,7 +975,7 @@ private fun SubtitleSelectionDialog(
     val autoCaptionsFiltered =
         autoCaptions.filterWithSearchText(searchText).sortedWithSelection(selectedSubtitles)
 
-    SealDialog(
+    TideDLDialog(
         containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
         onDismissRequest = onDismissRequest,
         confirmButton = { ConfirmButton { onConfirm(selectedSubtitles, selectedAutoCaptions) } },
@@ -985,7 +985,7 @@ private fun SubtitleSelectionDialog(
         text = {
             Column {
                 if (autoCaptions.size + suggestedSubtitles.size > 5) {
-                    SealSearchBar(
+                    TideDLSearchBar(
                         text = searchText,
                         placeholderText = stringResource(R.string.search_in_subtitles),
                         modifier = Modifier.padding(horizontal = 16.dp),
@@ -1077,7 +1077,7 @@ private fun SubtitleSelectionDialogPreview() {
         put("ja", listOf(SubtitleFormat(ext = "ass", url = "", name = "Japanese")))
     }
 
-    SealTheme {
+    TideDLTheme {
         SubtitleSelectionDialog(
             suggestedSubtitles = subMap,
             autoCaptions = captionsMap,

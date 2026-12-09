@@ -64,10 +64,10 @@ import com.tidedl.app.download.Task.DownloadState.Running
 import com.tidedl.app.ui.common.LocalFixedColorRoles
 import com.tidedl.app.ui.component.ActionSheetItem
 import com.tidedl.app.ui.component.ActionSheetPrimaryButton
-import com.tidedl.app.ui.component.SealModalBottomSheet
+import com.tidedl.app.ui.component.TideDLModalBottomSheet
 import com.tidedl.app.ui.page.downloadv2.configure.PreferencesMock
 import com.tidedl.app.ui.theme.ErrorTonalPalettes
-import com.tidedl.app.ui.theme.SealTheme
+import com.tidedl.app.ui.theme.TideDLTheme
 import com.tidedl.app.util.Format
 import com.tidedl.app.util.toBitrateText
 import com.tidedl.app.util.toDurationText
@@ -409,9 +409,9 @@ private fun SheetPreview() {
             audioOnlyFormats = listOf(Format(acodec = "mp4a", abr = 129.0, fileSize = 114514.0)),
         )
 
-    SealTheme {
+    TideDLTheme {
         Surface() {
-            SealModalBottomSheet(
+            TideDLModalBottomSheet(
                 contentPadding = PaddingValues(),
                 onDismissRequest = {},
                 sheetState = sheetState,

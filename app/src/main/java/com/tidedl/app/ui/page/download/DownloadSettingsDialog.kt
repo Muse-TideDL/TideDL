@@ -63,8 +63,8 @@ import com.tidedl.app.ui.component.DismissButton
 import com.tidedl.app.ui.component.DrawerSheetSubtitle
 import com.tidedl.app.ui.component.FilledButtonWithIcon
 import com.tidedl.app.ui.component.OutlinedButtonWithIcon
-import com.tidedl.app.ui.component.SealModalBottomSheet
-import com.tidedl.app.ui.component.SealModalBottomSheetM2
+import com.tidedl.app.ui.component.TideDLModalBottomSheet
+import com.tidedl.app.ui.component.TideDLModalBottomSheetM2
 import com.tidedl.app.ui.component.SingleChoiceChip
 import com.tidedl.app.ui.component.VideoFilterChip
 import com.tidedl.app.ui.page.command.TemplatePickerDialog
@@ -494,7 +494,7 @@ fun DownloadSettingDialog(
                     }
                 }
 
-                SealModalBottomSheetM2(
+                TideDLModalBottomSheetM2(
                     sheetState = sheetState,
                     contentPadding = PaddingValues(horizontal = 20.dp),
                     sheetContent = {
@@ -507,7 +507,7 @@ fun DownloadSettingDialog(
                     scope.launch { sheetState.hide() }.invokeOnCompletion { onDismissRequest() }
                 }
 
-                SealModalBottomSheet(
+                TideDLModalBottomSheet(
                     sheetState = sheetState,
                     contentPadding = PaddingValues(horizontal = 20.dp),
                     onDismissRequest = onDismissRequest,

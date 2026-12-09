@@ -54,7 +54,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.tidedl.app.R
-import com.tidedl.app.ui.theme.SealTheme
+import com.tidedl.app.ui.theme.TideDLTheme
 import com.tidedl.app.util.Format
 import com.tidedl.app.util.VideoInfo
 import com.tidedl.app.util.connectWithBlank
@@ -183,7 +183,7 @@ fun FormatVideoPreview(
 @Composable
 @Preview
 fun VideoInfoPreview() {
-    SealTheme {
+    TideDLTheme {
         Surface {
             Column {
                 FormatVideoPreview(

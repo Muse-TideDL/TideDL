@@ -90,7 +90,7 @@ import com.tidedl.app.ui.component.PreferenceSubtitle
 import com.tidedl.app.ui.component.PreferenceSwitch
 import com.tidedl.app.ui.component.PreferenceSwitchWithDivider
 import com.tidedl.app.ui.component.PreferencesHintCard
-import com.tidedl.app.ui.component.SealDialog
+import com.tidedl.app.ui.component.TideDLDialog
 import com.tidedl.app.util.COMMAND_DIRECTORY
 import com.tidedl.app.util.CUSTOM_COMMAND
 import com.tidedl.app.util.CUSTOM_OUTPUT_TEMPLATE
@@ -524,7 +524,7 @@ fun OutputTemplateDialog(
 
     var error by remember { mutableIntStateOf(0) }
 
-    SealDialog(
+    TideDLDialog(
         onDismissRequest = onDismissRequest,
         confirmButton = {
             ConfirmButton(enabled = error == 0) {

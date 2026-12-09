@@ -101,8 +101,8 @@ import com.tidedl.app.ui.common.motion.materialSharedAxisX
 import com.tidedl.app.ui.component.ButtonChip
 import com.tidedl.app.ui.component.DrawerSheetSubtitle
 import com.tidedl.app.ui.component.OutlinedButtonWithIcon
-import com.tidedl.app.ui.component.SealModalBottomSheet
-import com.tidedl.app.ui.component.SealModalBottomSheetM2Variant
+import com.tidedl.app.ui.component.TideDLModalBottomSheet
+import com.tidedl.app.ui.component.TideDLModalBottomSheetM2Variant
 import com.tidedl.app.ui.component.SingleChoiceChip
 import com.tidedl.app.ui.component.SingleChoiceSegmentedButton
 import com.tidedl.app.ui.component.VideoFilterChip
@@ -121,7 +121,7 @@ import com.tidedl.app.ui.page.settings.format.AudioQuickSettingsDialog
 import com.tidedl.app.ui.page.settings.format.VideoQuickSettingsDialog
 import com.tidedl.app.ui.page.settings.network.CookiesQuickSettingsDialog
 import com.tidedl.app.ui.page.settings.network.CookiesViewModel
-import com.tidedl.app.ui.theme.SealTheme
+import com.tidedl.app.ui.theme.TideDLTheme
 import com.tidedl.app.util.AUDIO_CONVERSION_FORMAT
 import com.tidedl.app.util.AUDIO_CONVERT
 import com.tidedl.app.util.AUDIO_FORMAT
@@ -205,7 +205,7 @@ fun DownloadDialog(
     var showVideoPresetDialog by remember { mutableStateOf(false) }
     var showAudioPresetDialog by remember { mutableStateOf(false) }
 
-    SealModalBottomSheet(
+    TideDLModalBottomSheet(
         sheetState = sheetState,
         contentPadding = PaddingValues(),
         onDismissRequest = { onActionPost(Action.HideSheet) },
@@ -429,7 +429,7 @@ private fun DownloadDialogContent(
 @Preview
 @Composable
 private fun ErrorPreview() {
-    SealModalBottomSheet(
+    TideDLModalBottomSheet(
         onDismissRequest = {},
         sheetState =
             with(LocalDensity.current) {
@@ -474,7 +474,7 @@ fun FormatPage(
     val scope = rememberCoroutineScope()
     BackHandler { scope.launch { sheetState.hide() }.invokeOnCompletion { onDismissRequest() } }
 
-    SealModalBottomSheetM2Variant(sheetState = sheetState, sheetGesturesEnabled = false) {
+    TideDLModalBottomSheetM2Variant(sheetState = sheetState, sheetGesturesEnabled = false) {
         FormatPage(
             modifier = modifier,
             videoInfo = state.info,
@@ -604,8 +604,8 @@ private fun TideDlImageSelection(
 @Preview(name = "Light", uiMode = Configuration.UI_MODE_NIGHT_NO)*/
 @Composable
 private fun ConfigurePagePreview() {
-    SealTheme() {
-        SealModalBottomSheet(
+    TideDLTheme() {
+        TideDLModalBottomSheet(
             sheetState =
                 with(LocalDensity.current) {
                     SheetState(

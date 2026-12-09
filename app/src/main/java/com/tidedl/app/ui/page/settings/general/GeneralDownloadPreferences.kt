@@ -79,7 +79,7 @@ import com.tidedl.app.ui.component.PreferenceItem
 import com.tidedl.app.ui.component.PreferenceSubtitle
 import com.tidedl.app.ui.component.PreferenceSwitch
 import com.tidedl.app.ui.component.PreferenceSwitchWithDivider
-import com.tidedl.app.ui.component.SealDialog
+import com.tidedl.app.ui.component.TideDLDialog
 import com.tidedl.app.ui.page.download.NotificationPermissionDialog
 import com.tidedl.app.util.CONFIGURE
 import com.tidedl.app.util.CUSTOM_COMMAND
@@ -505,7 +505,7 @@ fun DownloadArchiveDialog(
 ) {
     var editContent by remember { mutableStateOf(archiveFileContent) }
 
-    SealDialog(
+    TideDLDialog(
         onDismissRequest = onDismissRequest,
         confirmButton = {
             ConfirmButton(text = stringResource(id = R.string.save)) {

@@ -74,7 +74,7 @@ import com.tidedl.app.ui.common.LocalDarkTheme
 import com.tidedl.app.ui.common.LocalFixedColorRoles
 import com.tidedl.app.ui.common.motion.materialSharedAxisY
 import com.tidedl.app.ui.component.GreenTonalPalettes
-import com.tidedl.app.ui.theme.SealTheme
+import com.tidedl.app.ui.theme.TideDLTheme
 import com.tidedl.app.util.toDurationText
 import com.tidedl.app.util.toFileSizeText
 import kotlinx.coroutines.Job
@@ -181,7 +181,7 @@ fun VideoListItem(
 @Composable
 @Preview(name = "Dark Mode", uiMode = Configuration.UI_MODE_NIGHT_YES)
 private fun VideoListItemPreview() {
-    SealTheme {
+    TideDLTheme {
         val fakeStateList =
             listOf(
                 Running(Job(), "", 0.58f),
@@ -269,7 +269,7 @@ fun VideoCardV2(
 @Preview
 @Preview(name = "Dark Mode", uiMode = Configuration.UI_MODE_NIGHT_YES)
 fun VideoCardV2Preview() {
-    SealTheme {
+    TideDLTheme {
         val downloadState = Error(throwable = Throwable(), action = RestartableAction.Download)
         VideoCardV2(
             thumbnailModel = R.drawable.sample3,

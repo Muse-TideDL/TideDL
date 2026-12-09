@@ -21,7 +21,7 @@ import androidx.compose.ui.unit.dp
 import com.tidedl.app.R
 import com.tidedl.app.ui.component.ConfirmButton
 import com.tidedl.app.ui.component.DismissButton
-import com.tidedl.app.ui.component.SealDialog
+import com.tidedl.app.ui.component.TideDLDialog
 import com.tidedl.app.ui.page.settings.general.DialogCheckBoxItem
 
 @Composable
@@ -34,7 +34,7 @@ fun DirectoryPreferenceDialog(
     var website by remember { mutableStateOf(isWebsiteSelected) }
     var playlistTitle by remember { mutableStateOf(isPlaylistTitleSelected) }
 
-    SealDialog(
+    TideDLDialog(
         onDismissRequest = onDismissRequest,
         confirmButton = {
             ConfirmButton {

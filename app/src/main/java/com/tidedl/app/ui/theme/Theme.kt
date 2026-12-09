@@ -34,7 +34,7 @@ fun Color.harmonizeWithPrimary(): Color =
     this.harmonizeWith(other = MaterialTheme.colorScheme.primary)
 
 @Composable
-fun SealTheme(
+fun TideDLTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     isHighContrastModeEnabled: Boolean = false,
     content: @Composable () -> Unit,
@@ -94,7 +94,7 @@ fun SealTheme(
 }
 
 @Composable
-@Deprecated("Use SealTheme instead", replaceWith = ReplaceWith("SealTheme(content)"))
+@Deprecated("Use TideDLTheme instead", replaceWith = ReplaceWith("TideDLTheme(content)"))
 fun PreviewThemeLight(content: @Composable () -> Unit) {
-    SealTheme(darkTheme = false, content = content)
+    TideDLTheme(darkTheme = false, content = content)
 }

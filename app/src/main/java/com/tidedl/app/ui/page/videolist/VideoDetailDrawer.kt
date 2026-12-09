@@ -48,8 +48,8 @@ import com.tidedl.app.ui.common.HapticFeedback.slightHapticFeedback
 import com.tidedl.app.ui.component.FilledTonalButtonWithIcon
 import com.tidedl.app.ui.component.LongTapTextButton
 import com.tidedl.app.ui.component.OutlinedButtonWithIcon
-import com.tidedl.app.ui.component.SealModalBottomSheetM2
-import com.tidedl.app.ui.theme.SealTheme
+import com.tidedl.app.ui.component.TideDLModalBottomSheetM2
+import com.tidedl.app.ui.theme.TideDLTheme
 import com.tidedl.app.util.FileUtil
 import com.tidedl.app.util.ToastUtil
 
@@ -114,7 +114,7 @@ fun VideoDetailDrawer(
 @Preview(uiMode = Configuration.UI_MODE_NIGHT_YES)
 @Composable
 private fun DrawerPreview() {
-    SealTheme {
+    TideDLTheme {
         VideoDetailDrawerImpl(
             sheetState =
                 ModalBottomSheetState(
@@ -143,7 +143,7 @@ fun VideoDetailDrawerImpl(
 ) {
     val clipboardManager = LocalClipboardManager.current
     val context = LocalContext.current
-    SealModalBottomSheetM2(
+    TideDLModalBottomSheetM2(
         sheetState = sheetState,
         contentPadding = PaddingValues(horizontal = 20.dp),
         sheetContent = {

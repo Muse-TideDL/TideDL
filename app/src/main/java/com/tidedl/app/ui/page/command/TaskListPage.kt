@@ -71,8 +71,8 @@ import com.tidedl.app.ui.component.FilledButtonWithIcon
 import com.tidedl.app.ui.component.OutlinedButtonChip
 import com.tidedl.app.ui.component.OutlinedButtonWithIcon
 import com.tidedl.app.ui.component.PasteFromClipBoardButton
-import com.tidedl.app.ui.component.SealDialog
-import com.tidedl.app.ui.component.SealModalBottomSheetM2
+import com.tidedl.app.ui.component.TideDLDialog
+import com.tidedl.app.ui.component.TideDLModalBottomSheetM2
 import com.tidedl.app.ui.component.TaskStatus
 import com.tidedl.app.ui.page.settings.command.CommandTemplateDialog
 import com.tidedl.app.util.PreferenceUtil
@@ -164,7 +164,7 @@ fun TaskListPage(onNavigateBack: () -> Unit, onNavigateToDetail: (Int) -> Unit) 
     BackHandler(showBottomSheet) { onDismissRequest() }
 
     if (showBottomSheet)
-        SealModalBottomSheetM2(
+        TideDLModalBottomSheetM2(
             sheetState = sheetState,
             sheetContent = {
                 val clipboardManager = LocalClipboardManager.current
@@ -337,7 +337,7 @@ fun TemplatePickerDialog(onDismissRequest: () -> Unit = {}) {
                     .run { if (this == -1) 0 else this }
         )
 
-    SealDialog(
+    TideDLDialog(
         onDismissRequest = onDismissRequest,
         confirmButton = { DismissButton(onClick = onDismissRequest) },
         title = { Text(text = stringResource(id = R.string.template_selection)) },

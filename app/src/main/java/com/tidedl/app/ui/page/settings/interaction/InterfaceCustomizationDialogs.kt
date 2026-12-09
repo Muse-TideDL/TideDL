@@ -9,7 +9,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
 import com.tidedl.app.R
 import com.tidedl.app.ui.component.DialogSingleChoiceItem
-import com.tidedl.app.ui.component.SealDialog
+import com.tidedl.app.ui.component.TideDLDialog
 import com.tidedl.app.util.NONE
 import com.tidedl.app.util.USE_PREVIOUS_SELECTION
 
@@ -20,7 +20,7 @@ fun DownloadTypeCustomizationDialog(
     selectedItem: Int,
     onSelect: (Int) -> Unit,
 ) {
-    SealDialog(
+    TideDLDialog(
         modifier = modifier,
         onDismissRequest = onDismissRequest,
         confirmButton = null,

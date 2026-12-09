@@ -10,8 +10,8 @@ import androidx.compose.ui.tooling.preview.Preview
 import com.tidedl.app.R
 import com.tidedl.app.ui.component.BottomButtonShape
 import com.tidedl.app.ui.component.MiddleButtonShape
-import com.tidedl.app.ui.component.SealDialogButtonVariant
-import com.tidedl.app.ui.component.SealDialogVariant
+import com.tidedl.app.ui.component.TideDLDialogButtonVariant
+import com.tidedl.app.ui.component.TideDLDialogVariant
 import com.tidedl.app.ui.component.TopButtonShape
 
 @Composable
@@ -21,7 +21,7 @@ fun MeteredNetworkDialog(
     onAllowOnceConfirm: () -> Unit = {},
     onAllowAlwaysConfirm: () -> Unit = {},
 ) {
-    SealDialogVariant(
+    TideDLDialogVariant(
         onDismissRequest = onDismissRequest,
         icon = {
             Icon(
@@ -37,19 +37,19 @@ fun MeteredNetworkDialog(
         //        },
         title = { Text(text = stringResource(id = R.string.download_with_cellular_request)) },
         buttons = {
-            SealDialogButtonVariant(
+            TideDLDialogButtonVariant(
                 text = stringResource(id = R.string.allow_always),
                 shape = TopButtonShape,
             ) {
                 onAllowAlwaysConfirm()
             }
-            SealDialogButtonVariant(
+            TideDLDialogButtonVariant(
                 text = stringResource(id = R.string.allow_once),
                 shape = MiddleButtonShape,
             ) {
                 onAllowOnceConfirm()
             }
-            SealDialogButtonVariant(
+            TideDLDialogButtonVariant(
                 text = stringResource(id = R.string.dont_allow),
                 shape = BottomButtonShape,
             ) {

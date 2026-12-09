@@ -73,7 +73,7 @@ import com.tidedl.app.ui.component.ClearButton
 import com.tidedl.app.ui.component.FilledButtonWithIcon
 import com.tidedl.app.ui.component.OutlinedButtonWithIcon
 import com.tidedl.app.ui.component.OutlinedDismissButton
-import com.tidedl.app.ui.component.SealDialog
+import com.tidedl.app.ui.component.TideDLDialog
 import com.tidedl.app.ui.page.downloadv2.configure.DownloadDialogViewModel.Action
 import com.tidedl.app.ui.theme.ErrorTonalPalettes
 import com.tidedl.app.util.findURLsFromString
@@ -326,7 +326,7 @@ private fun URLSelectionDialog(
             mutableStateListOf<Int>().apply { addAll(urlListFromClipboard.indices) }
         }
 
-    SealDialog(
+    TideDLDialog(
         modifier = modifier,
         onDismissRequest = onDismissRequest,
         title = { Text(stringResource(R.string.select_multiple_link, urlListFromClipboard.size)) },
@@ -500,7 +500,7 @@ private fun SavedUrlDialogImpl(
     var selectedUrl: String? by remember(urls.size) { mutableStateOf(null) }
     val hapticFeedback = LocalHapticFeedback.current
 
-    SealDialog(
+    TideDLDialog(
         modifier = modifier,
         icon = { Icon(Icons.Outlined.Link, contentDescription = null) },
         title = { Text(stringResource(R.string.saved_urls)) },

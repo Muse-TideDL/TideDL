@@ -52,8 +52,8 @@ import com.tidedl.app.ui.component.ClearButton
 import com.tidedl.app.ui.component.ConfirmButton
 import com.tidedl.app.ui.component.LinkButton
 import com.tidedl.app.ui.component.PasteFromClipBoardButton
-import com.tidedl.app.ui.component.SealDialog
-import com.tidedl.app.ui.component.SealTextField
+import com.tidedl.app.ui.component.TideDLDialog
+import com.tidedl.app.ui.component.TideDLTextField
 import com.tidedl.app.ui.component.ShortcutChip
 import com.tidedl.app.util.DatabaseUtil
 import kotlinx.coroutines.launch
@@ -165,7 +165,7 @@ fun OptionChipsDialog(onDismissRequest: () -> Unit = {}) {
             }
         }
     }
-    SealDialog(
+    TideDLDialog(
         onDismissRequest = onDismissRequest,
         title = { Text(text = stringResource(id = R.string.edit_shortcuts)) },
         icon = { Icon(Icons.Outlined.Edit, null) },
@@ -195,7 +195,7 @@ fun OptionChipsDialog(onDismissRequest: () -> Unit = {}) {
                 val focusManager = LocalFocusManager.current
                 val softwareKeyboardController = LocalSoftwareKeyboardController.current
 
-                SealTextField(
+                TideDLTextField(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp),
                     value = text,
                     onValueChange = { text = it },

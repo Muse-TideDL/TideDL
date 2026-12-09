@@ -28,9 +28,9 @@ import com.tidedl.app.R
 import com.tidedl.app.database.backup.BackupUtil.BackupDestination
 import com.tidedl.app.database.backup.BackupUtil.BackupType
 import com.tidedl.app.ui.component.DialogSubtitle
-import com.tidedl.app.ui.component.SealDialog
+import com.tidedl.app.ui.component.TideDLDialog
 import com.tidedl.app.ui.component.SingleSelectChip
-import com.tidedl.app.ui.theme.SealTheme
+import com.tidedl.app.ui.theme.TideDLTheme
 
 @Composable
 fun ExportDialog(
@@ -41,7 +41,7 @@ fun ExportDialog(
 ) {
     var type by remember { mutableStateOf(BackupType.DownloadHistory) }
     var destination by remember { mutableStateOf(BackupDestination.File) }
-    SealDialog(
+    TideDLDialog(
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         modifier = modifier,
         onDismissRequest = onDismissRequest,
@@ -126,7 +126,7 @@ fun ImportDialog(
 ) {
     var destination by remember { mutableStateOf(BackupDestination.File) }
 
-    SealDialog(
+    TideDLDialog(
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         modifier = modifier,
         onDismissRequest = onDismissRequest,
@@ -195,11 +195,11 @@ fun ImportDialog(
 @Preview(locale = "ja")
 @Composable
 private fun PreviewExport() {
-    SealTheme { ExportDialog() { _, _ -> } }
+    TideDLTheme { ExportDialog() { _, _ -> } }
 }
 
 @Preview(uiMode = Configuration.UI_MODE_NIGHT_YES, name = "Dark")
 @Composable
 private fun PreviewImport() {
-    SealTheme { ImportDialog() { _ -> } }
+    TideDLTheme { ImportDialog() { _ -> } }
 }

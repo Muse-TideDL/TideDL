@@ -94,8 +94,8 @@ import com.tidedl.app.ui.component.CheckBoxItem
 import com.tidedl.app.ui.component.ConfirmButton
 import com.tidedl.app.ui.component.DismissButton
 import com.tidedl.app.ui.component.MediaListItem
-import com.tidedl.app.ui.component.SealDialog
-import com.tidedl.app.ui.component.SealSearchBar
+import com.tidedl.app.ui.component.TideDLDialog
+import com.tidedl.app.ui.component.TideDLSearchBar
 import com.tidedl.app.ui.component.VideoFilterChip
 import com.tidedl.app.ui.svg.DynamicColorImageVectors
 import com.tidedl.app.ui.svg.drawablevectors.videoSteaming
@@ -451,7 +451,7 @@ fun VideoListPage(viewModel: VideoListViewModel = koinViewModel(), onNavigateBac
                 item {
                     Column {
                         AnimatedVisibility(visible = viewState.isSearching) {
-                            SealSearchBar(
+                            TideDLSearchBar(
                                 modifier =
                                     Modifier.padding(horizontal = 12.dp).padding(vertical = 8.dp),
                                 text = viewState.searchText,
@@ -543,7 +543,7 @@ fun VideoListPage(viewModel: VideoListViewModel = koinViewModel(), onNavigateBac
     }
 
     if (showRemoveMultipleItemsDialog) {
-        SealDialog(
+        TideDLDialog(
             onDismissRequest = { showRemoveMultipleItemsDialog = false },
             icon = { Icon(Icons.Outlined.DeleteSweep, null) },
             title = { Text(stringResource(R.string.delete_info)) },

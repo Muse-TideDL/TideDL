@@ -12,13 +12,13 @@ import com.tidedl.app.ui.svg.drawablevectors.coder
 import com.tidedl.app.ui.svg.drawablevectors.download
 import com.tidedl.app.ui.svg.drawablevectors.videoFiles
 import com.tidedl.app.ui.svg.drawablevectors.videoSteaming
-import com.tidedl.app.ui.theme.SealTheme
+import com.tidedl.app.ui.theme.TideDLTheme
 
 @Preview(name = "Light", uiMode = Configuration.UI_MODE_NIGHT_NO)
 @Preview(name = "Night", uiMode = Configuration.UI_MODE_NIGHT_YES)
 @Composable
 private fun Download() {
-    SealTheme {
+    TideDLTheme {
         Surface {
             Column {
                 Image(

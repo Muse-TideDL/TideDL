@@ -37,7 +37,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.tidedl.app.R
 import com.tidedl.app.ui.common.AsyncImageImpl
-import com.tidedl.app.ui.theme.SealTheme
+import com.tidedl.app.ui.theme.TideDLTheme
 import com.tidedl.app.util.toDurationText
 import com.tidedl.app.util.toFileSizeText
 
@@ -159,5 +159,5 @@ fun VideoCard(
 @Preview
 @Preview(name = "Dark Mode", uiMode = Configuration.UI_MODE_NIGHT_YES)
 fun VideoCardPreview() {
-    SealTheme() { VideoCard(isPreview = true) }
+    TideDLTheme() { VideoCard(isPreview = true) }
 }

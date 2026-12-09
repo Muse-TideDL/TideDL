@@ -27,7 +27,7 @@ import com.tidedl.app.ui.page.downloadv2.configure.DownloadDialogViewModel.Actio
 import com.tidedl.app.ui.page.downloadv2.configure.DownloadDialogViewModel.SelectionState
 import com.tidedl.app.ui.page.downloadv2.configure.FormatPage
 import com.tidedl.app.ui.page.downloadv2.configure.PlaylistSelectionPage
-import com.tidedl.app.ui.theme.SealTheme
+import com.tidedl.app.ui.theme.TideDLTheme
 import com.tidedl.app.util.DownloadUtil
 import com.tidedl.app.util.PreferenceUtil
 import com.tidedl.app.util.matchUrlFromSharedText
@@ -97,7 +97,7 @@ class QuickDownloadActivity : ComponentActivity() {
 
         setContent {
             SettingsProvider(calculateWindowSizeClass(this).widthSizeClass) {
-                SealTheme(
+                TideDLTheme(
                     darkTheme = LocalDarkTheme.current.isDarkTheme(),
                     isHighContrastModeEnabled = LocalDarkTheme.current.isHighContrastModeEnabled,
                 ) {
