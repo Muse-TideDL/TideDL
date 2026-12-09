@@ -228,8 +228,12 @@ class TideDlDatabaseTest {
 
     @Test
     fun entityToDownloadTaskRoundTripDirect() {
-        val entity = task().toEntity()
-        assertEquals(task(), entity.toDownloadTask())
+        // 2026-12-10 修复：之前是 task().toEntity() 与 assertEquals(task(), …)
+        // 两次调 task()，DownloadTask.createdAtMillis 默认取当前毫秒，
+        // 两次调用跨过毫秒边界时就断言失败（潜伏的 flake）。只建一次。
+        val original = task()
+        val entity = original.toEntity()
+        assertEquals(original, entity.toDownloadTask())
     }
 
     @Test

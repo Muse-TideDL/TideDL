@@ -220,7 +220,15 @@ class TideDlSchedulerAdapter(
                 val pending = pendingSealTasks.remove(next.id)
                 val sealWithState = pending ?: try {
                     buildSealTask(next)
-                } catch (e: Exception) {
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    // 重建读 MMKV 偏好（DownloadPreferences
+                    // .createFromPreferences()）：偏好损坏 / DownloadUtil
+                    // 初始化失败时抛的是 Error（ExceptionInInitializerError /
+                    // NoClassDefFoundError），不是 Exception；只抓 Exception
+                    // 会让整个泵崩掉、resume/retry 跟着抛。重建失败的约定
+                    // 是任务置 FAILED，不杀泵。
                     Log.w(TAG, "重建 Seal Task 失败：${next.id}", e)
                     scheduler.onTaskFinished(next.id, null, ErrorCode.UNKNOWN.name, e.message ?: "重建任务失败")
                     continue
