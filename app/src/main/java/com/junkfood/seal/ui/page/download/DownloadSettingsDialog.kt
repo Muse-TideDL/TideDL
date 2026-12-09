@@ -49,7 +49,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -75,6 +74,7 @@ import com.junkfood.seal.ui.page.settings.format.FormatSortingDialog
 import com.junkfood.seal.ui.page.settings.format.VideoFormatDialog
 import com.junkfood.seal.ui.page.settings.format.VideoQualityDialog
 import com.junkfood.seal.ui.page.settings.network.CookiesQuickSettingsDialog
+import com.junkfood.seal.ui.page.settings.network.CookiesViewModel
 import com.junkfood.seal.util.AUDIO_CONVERSION_FORMAT
 import com.junkfood.seal.util.AUDIO_CONVERT
 import com.junkfood.seal.util.CONVERT_M4A
@@ -82,14 +82,11 @@ import com.junkfood.seal.util.CONVERT_MP3
 import com.junkfood.seal.util.COOKIES
 import com.junkfood.seal.util.CUSTOM_COMMAND
 import com.junkfood.seal.util.DOWNLOAD_TYPE_INITIALIZATION
-import com.junkfood.seal.util.DatabaseUtil
 import com.junkfood.seal.util.DownloadUtil
 import com.junkfood.seal.util.DownloadUtil.toFormatSorter
 import com.junkfood.seal.util.EXTRACT_AUDIO
 import com.junkfood.seal.util.FORMAT_SELECTION
 import com.junkfood.seal.util.FORMAT_SORTING
-import com.junkfood.seal.util.FileUtil
-import com.junkfood.seal.util.FileUtil.getCookiesFile
 import com.junkfood.seal.util.PLAYLIST
 import com.junkfood.seal.util.PreferenceStrings
 import com.junkfood.seal.util.PreferenceUtil
@@ -106,9 +103,9 @@ import com.junkfood.seal.util.THUMBNAIL
 import com.junkfood.seal.util.USE_PREVIOUS_SELECTION
 import com.junkfood.seal.util.VIDEO_FORMAT
 import com.junkfood.seal.util.VIDEO_QUALITY
-import kotlinx.coroutines.Dispatchers
+import com.tidedl.core.router.SiteCatalog
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import org.koin.androidx.compose.koinViewModel
 
 private enum class DownloadType {
     Audio,
@@ -216,7 +213,10 @@ fun DownloadSettingDialog(
 
     var showCookiesDialog by rememberSaveable { mutableStateOf(false) }
 
-    val cookiesProfiles by DatabaseUtil.getCookiesFlow().collectAsStateWithLifecycle(emptyList())
+    // Stage-0：Cookie 选择器走 vault 档案（CookiesViewModel），不再读 Room 明文表、
+    // 不再把明文 cookies.txt 写回磁盘（禁令已删 LaunchedEffect）。
+    val cookiesViewModel: CookiesViewModel = koinViewModel()
+    val cookiesProfiles by cookiesViewModel.cookiesFlow.collectAsStateWithLifecycle()
 
     val template by
         remember(showTemplateCreatorDialog, showTemplateSelectionDialog, showTemplateEditorDialog) {
@@ -224,15 +224,6 @@ fun DownloadSettingDialog(
         }
 
     val scope = rememberCoroutineScope()
-    val context = LocalContext.current
-
-    LaunchedEffect(showCookiesDialog) {
-        withContext(Dispatchers.IO) {
-            DownloadUtil.getCookiesContentFromDatabase().getOrNull()?.let {
-                FileUtil.writeContentToFile(it, context.getCookiesFile())
-            }
-        }
-    }
 
     val downloadButtonCallback = {
         onDismissRequest()
@@ -588,7 +579,9 @@ fun DownloadSettingDialog(
             onDismissRequest = { showCookiesDialog = false },
             onConfirm = {},
             cookieProfiles = cookiesProfiles,
-            onCookieProfileClicked = { onNavigateToCookieGeneratorPage(it.url) },
+            onCookieProfileClicked = {
+                onNavigateToCookieGeneratorPage(SiteCatalog.loginUrlForSiteKey(it.siteKey))
+            },
             isCookiesEnabled = cookies,
             onCookiesToggled = {
                 cookies = it

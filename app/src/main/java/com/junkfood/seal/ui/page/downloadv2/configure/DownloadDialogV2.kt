@@ -88,6 +88,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.tidedl.core.engine.EngineId
+import com.tidedl.core.router.MediaKind
+import com.tidedl.core.router.SiteCatalog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.junkfood.seal.App
 import com.junkfood.seal.R
@@ -115,6 +118,7 @@ import com.junkfood.seal.ui.page.settings.command.CommandTemplateDialog
 import com.junkfood.seal.ui.page.settings.format.AudioQuickSettingsDialog
 import com.junkfood.seal.ui.page.settings.format.VideoQuickSettingsDialog
 import com.junkfood.seal.ui.page.settings.network.CookiesQuickSettingsDialog
+import com.junkfood.seal.ui.page.settings.network.CookiesViewModel
 import com.junkfood.seal.ui.theme.SealTheme
 import com.junkfood.seal.util.AUDIO_CONVERSION_FORMAT
 import com.junkfood.seal.util.AUDIO_CONVERT
@@ -122,7 +126,6 @@ import com.junkfood.seal.util.AUDIO_FORMAT
 import com.junkfood.seal.util.AUDIO_QUALITY
 import com.junkfood.seal.util.COOKIES
 import com.junkfood.seal.util.CUSTOM_COMMAND
-import com.junkfood.seal.util.DatabaseUtil
 import com.junkfood.seal.util.DownloadType
 import com.junkfood.seal.util.DownloadType.Audio
 import com.junkfood.seal.util.DownloadType.Command
@@ -144,6 +147,7 @@ import com.junkfood.seal.util.USE_CUSTOM_AUDIO_PRESET
 import com.junkfood.seal.util.VIDEO_FORMAT
 import com.junkfood.seal.util.VIDEO_QUALITY
 import kotlinx.coroutines.launch
+import org.koin.androidx.compose.koinViewModel
 
 @Composable
 private fun DownloadType.label(): String =
@@ -475,6 +479,47 @@ fun FormatPage(
                 scope.launch { sheetState.hide() }.invokeOnCompletion { onDismissRequest() }
             },
         )
+        TideDlPreviewNotes(state)
+    }
+}
+
+/**
+ * Stage-0 TideDL 预览备注（最小展示）：建议保存路径、图片数量/大小预估、
+ * 混合帖拆分说明。文案暂为中文硬编码（stage-1 再抽 strings.xml）。
+ * 全部字段为空时不渲染任何内容。
+ */
+@Composable
+private fun TideDlPreviewNotes(state: SelectionState.FormatSelection) {
+    val preview = state.previewModel
+    val splitPlan = state.splitPlan
+    val lines = buildList {
+        state.suggestedOutputPath?.let { add("将保存为：$it") }
+        if (preview != null && preview.totalImageCount > 0) {
+            add("图片 ${preview.totalImageCount} 张 · ${preview.estimatedSizeLabel}")
+            preview.incompleteNote?.let { add(it) }
+        }
+        if (splitPlan != null && splitPlan.split) {
+            val videoCount = splitPlan.subtasks.count { it.type == MediaKind.VIDEO }
+            val imageCount = splitPlan.subtasks.count { it.engine == EngineId.NATIVE_IMAGE }
+            add(
+                "混合帖：已拆为 ${splitPlan.subtasks.size} 个子任务，" +
+                    "视频 $videoCount 个将随本次下载；图片 $imageCount 张暂不支持自动下载",
+            )
+        }
+        splitPlan?.warnings?.forEach { add(it) }
+    }
+    if (lines.isEmpty()) return
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        lines.forEach { line ->
+            Text(
+                text = line,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
 }
 
@@ -756,7 +801,9 @@ private fun AdditionalSettings(
     onNavigateToCookieGeneratorPage: (String) -> Unit = {},
     onPreferenceUpdate: () -> Unit,
 ) {
-    val cookiesProfiles by DatabaseUtil.getCookiesFlow().collectAsStateWithLifecycle(emptyList())
+    // Stage-0：Cookie 选择器走 vault 档案（CookiesViewModel），不再读 Room 明文表。
+    val cookiesViewModel: CookiesViewModel = koinViewModel()
+    val cookiesProfiles by cookiesViewModel.cookiesFlow.collectAsStateWithLifecycle()
     var showCookiesDialog by rememberSaveable { mutableStateOf(false) }
 
     with(preference) {
@@ -801,7 +848,9 @@ private fun AdditionalSettings(
                 onDismissRequest = { showCookiesDialog = false },
                 onConfirm = {},
                 cookieProfiles = cookiesProfiles,
-                onCookieProfileClicked = { onNavigateToCookieGeneratorPage(it.url) },
+                onCookieProfileClicked = {
+                    onNavigateToCookieGeneratorPage(SiteCatalog.loginUrlForSiteKey(it.siteKey))
+                },
                 isCookiesEnabled = cookies,
                 onCookiesToggled = {
                     COOKIES.updateBoolean(!cookies)

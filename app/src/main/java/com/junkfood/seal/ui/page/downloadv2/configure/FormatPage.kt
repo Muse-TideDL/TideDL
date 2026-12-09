@@ -1,6 +1,7 @@
 package com.junkfood.seal.ui.page.downloadv2.configure
 
 import android.content.Intent
+import android.util.Log
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeOut
@@ -98,6 +99,7 @@ import com.junkfood.seal.util.EXTRACT_AUDIO
 import com.junkfood.seal.util.Format
 import com.junkfood.seal.util.MERGE_MULTI_AUDIO_STREAM
 import com.junkfood.seal.util.PreferenceUtil.getBoolean
+import com.junkfood.seal.tidedl.TideDlBridge
 import com.junkfood.seal.util.PreferenceUtil.getString
 import com.junkfood.seal.util.PreferenceUtil.updateString
 import com.junkfood.seal.util.SUBTITLE
@@ -128,6 +130,7 @@ fun FormatPage(
     modifier: Modifier = Modifier,
     videoInfo: VideoInfo,
     downloader: DownloaderV2 = koinInject(),
+    tideDlBridge: TideDlBridge = koinInject(),
     onNavigateBack: () -> Unit = {},
 ) {
     if (videoInfo.formats.isNullOrEmpty()) return
@@ -173,6 +176,13 @@ fun FormatPage(
                     selectedSubtitles = selectedSubtitles,
                     selectedAutoCaptions = selectedAutoCaptions,
                 )
+            )
+            // Stage-0 命名建议（仅日志/展示用）：实际下载仍用 yt-dlp -o 模板。
+            // 参数对照见 DownloadDialogViewModel.downloadWithPreset（预设路径）；
+            // 格式页的实际参数由 DownloadUtil.downloadVideo 组装并已记日志。
+            Log.d(
+                TAG,
+                "建议保存为：${tideDlBridge.suggestedOutputPath(videoInfo, audioOnly)}",
             )
 
             if (diffSubtitleLanguages.isNotEmpty()) {

@@ -80,11 +80,11 @@ private fun makeCookie(url: String, cookieString: String): Cookie {
 fun WebViewPage(cookiesViewModel: CookiesViewModel, onDismissRequest: () -> Unit) {
 
     val state by cookiesViewModel.stateFlow.collectAsStateWithLifecycle()
-    Log.d(TAG, state.editingCookieProfile.url)
+    Log.d(TAG, state.editingLoginUrl)
 
     val cookieManager = CookieManager.getInstance()
     val cookieSet = remember { mutableSetOf<Cookie>() }
-    val websiteUrl = state.editingCookieProfile.url
+    val websiteUrl = state.editingLoginUrl
     val webViewState = rememberWebViewState(websiteUrl)
 
     Scaffold(
@@ -93,7 +93,14 @@ fun WebViewPage(cookiesViewModel: CookiesViewModel, onDismissRequest: () -> Unit
             TopAppBar(
                 title = { Text(webViewState.pageTitle.toString(), maxLines = 1) },
                 navigationIcon = {
-                    IconButton(onClick = { onDismissRequest() }) {
+                    // Stage-0：关闭登录页时用公开 CookieManager API 取回登录态进 vault
+                    //（不读 WebView 私有 SQLite，禁令）；取不到时静默跳过。
+                    IconButton(
+                        onClick = {
+                            cookiesViewModel.refreshFromWebView(websiteUrl)
+                            onDismissRequest()
+                        }
+                    ) {
                         Icon(
                             imageVector = Icons.Outlined.Close,
                             stringResource(id = androidx.appcompat.R.string.abc_action_mode_done),
@@ -101,7 +108,12 @@ fun WebViewPage(cookiesViewModel: CookiesViewModel, onDismissRequest: () -> Unit
                     }
                 },
                 actions = {
-                    TextButton(onClick = onDismissRequest) {
+                    TextButton(
+                        onClick = {
+                            cookiesViewModel.refreshFromWebView(websiteUrl)
+                            onDismissRequest()
+                        }
+                    ) {
                         Text(text = stringResource(id = R.string.abc_action_mode_done))
                     }
                 },

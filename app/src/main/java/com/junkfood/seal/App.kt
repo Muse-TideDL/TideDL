@@ -17,6 +17,10 @@ import androidx.core.content.getSystemService
 import com.google.android.material.color.DynamicColors
 import com.junkfood.seal.download.DownloaderV2
 import com.junkfood.seal.download.DownloaderV2Impl
+import com.junkfood.seal.tidedl.AndroidKeyStoreCryptoProvider
+import com.junkfood.seal.tidedl.SharedPrefsCookieStore
+import com.junkfood.seal.tidedl.TideDlBridge
+import com.junkfood.seal.tidedl.TideDlCookieFiles
 import com.junkfood.seal.ui.page.download.HomePageViewModel
 import com.junkfood.seal.ui.page.downloadv2.configure.DownloadDialogViewModel
 import com.junkfood.seal.ui.page.settings.directory.Directory
@@ -39,6 +43,8 @@ import com.junkfood.seal.util.UpdateUtil
 import com.junkfood.seal.util.VIDEO_DIRECTORY
 import com.junkfood.seal.util.YT_DLP_VERSION
 import com.tencent.mmkv.MMKV
+import com.tidedl.core.cookie.CookieVault
+import com.tidedl.core.engine.YtDlpEngine
 import com.yausername.aria2c.Aria2c
 import com.yausername.ffmpeg.FFmpeg
 import com.yausername.youtubedl_android.YoutubeDL
@@ -50,6 +56,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.koin.android.ext.koin.androidContext
 import org.koin.android.ext.koin.androidLogger
+import org.koin.core.context.GlobalContext
 import org.koin.core.context.startKoin
 import org.koin.core.module.dsl.viewModel
 import org.koin.dsl.module
@@ -65,13 +72,28 @@ class App : Application() {
             modules(
                 module {
                     single<DownloaderV2> { DownloaderV2Impl(androidContext()) }
-                    viewModel { DownloadDialogViewModel(downloader = get()) }
+                    // TideDL stage-0：Cookie vault（Keystore 加密 + SharedPreferences
+                    // 存密文）、参数生成器、桥接层。QueueScheduler / TaskStore
+                    // 不注册（阶段 0 禁令，见 M1_INTEGRATION.md §2）。
+                    single<CookieVault> {
+                        CookieVault(
+                            store = SharedPrefsCookieStore(androidContext()),
+                            crypto = AndroidKeyStoreCryptoProvider(),
+                        )
+                    }
+                    single { YtDlpEngine() }
+                    single { TideDlCookieFiles(androidContext(), get()) }
+                    single { TideDlBridge(androidContext(), get(), get()) }
+                    viewModel { DownloadDialogViewModel(downloader = get(), tideDlBridge = get()) }
                     viewModel { HomePageViewModel() }
-                    viewModel { CookiesViewModel() }
+                    viewModel { CookiesViewModel(cookieVault = get(), tideDlBridge = get()) }
                     viewModel { VideoListViewModel() }
                 }
             )
         }
+        // DownloadUtil 是 object（Koin 外），把 vault 租借器交过去；未设置时
+        // leaseCookieFile 返回 null（无 Cookie 模式），不回落明文。
+        DownloadUtil.tideDlCookieFiles = GlobalContext.get().get()
 
         context = applicationContext
         packageInfo =
@@ -91,9 +113,10 @@ class App : Application() {
                 YoutubeDL.init(this@App)
                 FFmpeg.init(this@App)
                 Aria2c.init(this@App)
-                DownloadUtil.getCookiesContentFromDatabase().getOrNull()?.let {
-                    FileUtil.writeContentToFile(it, getCookiesFile())
-                }
+                // Stage-0 Cookie 清理（R2）：删除旧链路的明文常驻 cookies.txt；
+                // 不再从 WebView 私有 SQLite 读 Cookie（禁令）。登录态只走
+                // CookieVault（Keystore 加密），首次启动后需重新导入。
+                runCatching { getCookiesFile().takeIf { it.exists() }?.delete() }
                 UpdateUtil.deleteOutdatedApk()
             } catch (th: Throwable) {
                 withContext(Dispatchers.Main) { startCrashReportActivity(th) }

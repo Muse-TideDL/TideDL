@@ -1,11 +1,8 @@
 package com.junkfood.seal.util
 
-import android.database.sqlite.SQLiteDatabase
-import android.database.sqlite.SQLiteDatabase.OPEN_READONLY
 import android.media.MediaCodecList
 import android.os.Build
 import android.util.Log
-import android.webkit.CookieManager
 import androidx.annotation.CheckResult
 import com.junkfood.seal.App
 import com.junkfood.seal.App.Companion.audioDownloadDir
@@ -21,19 +18,18 @@ import com.junkfood.seal.Downloader.toNotificationId
 import com.junkfood.seal.R
 import com.junkfood.seal.database.objects.CommandTemplate
 import com.junkfood.seal.database.objects.DownloadedVideoInfo
-import com.junkfood.seal.ui.page.settings.network.Cookie
+import com.junkfood.seal.tidedl.TideDlCookieFiles
 import com.junkfood.seal.util.FileUtil.getArchiveFile
 import com.junkfood.seal.util.FileUtil.getConfigFile
-import com.junkfood.seal.util.FileUtil.getCookiesFile
 import com.junkfood.seal.util.FileUtil.getExternalTempDir
 import com.junkfood.seal.util.FileUtil.getFileName
 import com.junkfood.seal.util.FileUtil.getSdcardTempDir
 import com.junkfood.seal.util.FileUtil.moveFilesToSdcard
-import com.junkfood.seal.util.PreferenceUtil.COOKIE_HEADER
 import com.junkfood.seal.util.PreferenceUtil.getBoolean
 import com.junkfood.seal.util.PreferenceUtil.getInt
 import com.junkfood.seal.util.PreferenceUtil.getString
 import com.junkfood.seal.util.PreferenceUtil.updateBoolean
+import com.tidedl.core.router.LinkRouter
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLException
 import com.yausername.youtubedl_android.YoutubeDLRequest
@@ -46,18 +42,50 @@ import java.util.Locale
 
 object DownloadUtil {
 
-    object CookieScheme {
-        const val NAME = "name"
-        const val VALUE = "value"
-        const val SECURE = "is_secure"
-        const val EXPIRY = "expires_utc"
-        const val HOST = "host_key"
-        const val PATH = "path"
-    }
+    /**
+     * TideDL Cookie 临时文件租借（由 App 在 Koin 启动后注入；预览/测试
+     * 环境未注入时为 null，Cookie 相关调用一律降级为“无 Cookie”，不崩溃）。
+     */
+    var tideDlCookieFiles: TideDlCookieFiles? = null
 
     private val jsonFormat = Json { ignoreUnknownKeys = true }
 
     private const val TAG = "DownloadUtil"
+
+    /**
+     * 为一次下载/probe 租借该站点的临时 cookies.txt。
+     * 站点键与 vault 一致（站点 id，未知站用归一化域名）。无可用档案、
+     * 未注入或解密失败时返回 null，调用方按“未登录”继续（不静默生成
+     * 空文件，不回落到明文 cookies.txt）。
+     */
+    private fun leaseCookieFile(url: String): String? {
+        val files = tideDlCookieFiles ?: run {
+            Log.w(TAG, "TideDL Cookie 未注入，跳过 --cookies")
+            return null
+        }
+        val siteKey = runCatching {
+            val route = LinkRouter.route(url)
+            route.site?.id
+                ?: android.net.Uri.parse(route.normalizedUrl).host
+                    ?.lowercase()?.removePrefix("www.")
+                    ?.takeIf { it.isNotBlank() }
+                ?: route.normalizedUrl
+        }.getOrElse {
+            Log.w(TAG, "解析 Cookie 站点失败：$url", it)
+            return null
+        }
+        return runCatching { files.lease(siteKey) }
+            .onFailure { Log.w(TAG, "租借 Cookie 临时文件失败（站点=$siteKey），本次下载不用 Cookie", it) }
+            .getOrNull()
+            .also {
+                if (it == null) Log.i(TAG, "站点 $siteKey 无可用 Cookie 档案，本次下载不用 Cookie（需先在内置 WebView 登录导入）")
+            }
+    }
+
+    private fun releaseCookieFile(path: String) {
+        tideDlCookieFiles?.release(path)
+    }
+
 
     const val BASENAME = "%(title).200B"
 
@@ -87,43 +115,50 @@ object DownloadUtil {
     fun getPlaylistOrVideoInfo(
         playlistURL: String,
         downloadPreferences: DownloadPreferences = DownloadPreferences.createFromPreferences(),
-    ): Result<YoutubeDLInfo> =
-        YoutubeDL.runCatching {
-            ToastUtil.makeToastSuspend(context.getString(R.string.fetching_playlist_info))
-            val request = YoutubeDLRequest(playlistURL)
-            with(request) {
-                //            addOption("--compat-options", "no-youtube-unavailable-videos")
-                addOption("--flat-playlist")
-                addOption("--dump-single-json")
-                addOption("-o", BASENAME)
-                addOption("-R", "1")
-                addOption("--socket-timeout", "5")
-                downloadPreferences.run {
-                    if (extractAudio) {
-                        addOption("-x")
-                    }
-                    applyFormatSorter(this, toFormatSorter())
-                    if (proxy) {
-                        enableProxy(proxyUrl)
-                    }
-                    if (forceIpv4) {
-                        addOption("-4")
-                    }
-                    if (cookies) {
-                        enableCookies(userAgentString)
-                    }
-                    if (restrictFilenames) {
-                        addOption("--restrict-filenames")
+    ): Result<YoutubeDLInfo> {
+        val cookieLease =
+            if (downloadPreferences.cookies) leaseCookieFile(playlistURL) else null
+        return try {
+            YoutubeDL.runCatching {
+                ToastUtil.makeToastSuspend(context.getString(R.string.fetching_playlist_info))
+                val request = YoutubeDLRequest(playlistURL)
+                with(request) {
+                    //            addOption("--compat-options", "no-youtube-unavailable-videos")
+                    addOption("--flat-playlist")
+                    addOption("--dump-single-json")
+                    addOption("-o", BASENAME)
+                    addOption("-R", "1")
+                    addOption("--socket-timeout", "5")
+                    downloadPreferences.run {
+                        if (extractAudio) {
+                            addOption("-x")
+                        }
+                        applyFormatSorter(this, toFormatSorter())
+                        if (proxy) {
+                            enableProxy(proxyUrl)
+                        }
+                        if (forceIpv4) {
+                            addOption("-4")
+                        }
+                        if (cookies) {
+                            enableCookies(cookieLease, userAgentString)
+                        }
+                        if (restrictFilenames) {
+                            addOption("--restrict-filenames")
+                        }
                     }
                 }
+                execute(request, playlistURL).out.run {
+                    val playlistInfo = jsonFormat.decodeFromString<PlaylistResult>(this)
+                    if (playlistInfo.type != "playlist") {
+                        jsonFormat.decodeFromString<VideoInfo>(this)
+                    } else playlistInfo
+                }
             }
-            execute(request, playlistURL).out.run {
-                val playlistInfo = jsonFormat.decodeFromString<PlaylistResult>(this)
-                if (playlistInfo.type != "playlist") {
-                    jsonFormat.decodeFromString<VideoInfo>(this)
-                } else playlistInfo
-            }
+        } finally {
+            cookieLease?.let { releaseCookieFile(it) }
         }
+    }
 
     @CheckResult
     private fun getVideoInfo(
@@ -136,6 +171,54 @@ object DownloadUtil {
             jsonFormat.decodeFromString(response.out)
         }
 
+    /**
+     * 组装一次 probe 请求（--dump-single-json / --dump-json）。
+     * fetchVideoInfoFromUrl 与 fetchVideoInfoJsonFromUrl 共用，免得两处
+     * 各写一份组装逻辑（阶段 1 待办：与下载请求的组装进一步合并）。
+     */
+    private fun DownloadPreferences.buildProbeRequest(
+        url: String,
+        playlistIndex: Int? = null,
+        cookieLease: String? = null,
+    ): YoutubeDLRequest =
+        YoutubeDLRequest(url).apply {
+            addOption("-o", BASENAME)
+            if (restrictFilenames) {
+                addOption("--restrict-filenames")
+            }
+            if (extractAudio) {
+                addOption("-x")
+            }
+            applyFormatSorter(this@buildProbeRequest, toFormatSorter())
+            if (cookies) {
+                enableCookies(cookieLease, userAgentString)
+            }
+            if (proxy) {
+                enableProxy(proxyUrl)
+            }
+            if (forceIpv4) {
+                addOption("-4")
+            }
+            /*            if (debug) {
+                addOption("-v")
+            }*/
+            if (autoSubtitle) {
+                addOption("--write-auto-subs")
+                if (!autoTranslatedSubtitles) {
+                    addOption("--extractor-args", "youtube:skip=translated_subs")
+                }
+            }
+            if (playlistIndex != null) {
+                addOption("--playlist-items", playlistIndex)
+                addOption("--dump-json")
+            } else {
+                addOption("--dump-single-json")
+            }
+            addOption("-R", "1")
+            addOption("--no-playlist")
+            addOption("--socket-timeout", "5")
+        }
+
     @CheckResult
     fun fetchVideoInfoFromUrl(
         url: String,
@@ -143,46 +226,38 @@ object DownloadUtil {
         taskKey: String? = null,
         preferences: DownloadPreferences = DownloadPreferences.createFromPreferences(),
     ): Result<VideoInfo> {
-        with(preferences) {
-            val request =
-                YoutubeDLRequest(url).apply {
-                    addOption("-o", BASENAME)
-                    if (restrictFilenames) {
-                        addOption("--restrict-filenames")
-                    }
-                    if (extractAudio) {
-                        addOption("-x")
-                    }
-                    applyFormatSorter(this@with, toFormatSorter())
-                    if (cookies) {
-                        enableCookies(userAgentString)
-                    }
-                    if (proxy) {
-                        enableProxy(proxyUrl)
-                    }
-                    if (forceIpv4) {
-                        addOption("-4")
-                    }
-                    /*            if (debug) {
-                        addOption("-v")
-                    }*/
-                    if (autoSubtitle) {
-                        addOption("--write-auto-subs")
-                        if (!autoTranslatedSubtitles) {
-                            addOption("--extractor-args", "youtube:skip=translated_subs")
-                        }
-                    }
-                    if (playlistIndex != null) {
-                        addOption("--playlist-items", playlistIndex)
-                        addOption("--dump-json")
-                    } else {
-                        addOption("--dump-single-json")
-                    }
-                    addOption("-R", "1")
-                    addOption("--no-playlist")
-                    addOption("--socket-timeout", "5")
+        val cookieLease = if (preferences.cookies) leaseCookieFile(url) else null
+        return try {
+            with(preferences) {
+                getVideoInfo(buildProbeRequest(url, playlistIndex, cookieLease), taskKey)
+            }
+        } finally {
+            cookieLease?.let { releaseCookieFile(it) }
+        }
+    }
+
+    /**
+     * 与 fetchVideoInfoFromUrl 相同的 probe，但返回 --dump-single-json 的
+     * 原文（不解析为 VideoInfo）。供 TideDlBridge 提取图片用——VideoInfo
+     * 只有单个 thumbnail 字段，没有图集列表，图片提取必须读原文。
+     */
+    @CheckResult
+    fun fetchVideoInfoJsonFromUrl(
+        url: String,
+        taskKey: String? = null,
+        preferences: DownloadPreferences = DownloadPreferences.createFromPreferences(),
+    ): Result<String> {
+        val cookieLease = if (preferences.cookies) leaseCookieFile(url) else null
+        return try {
+            with(preferences) {
+                runCatching {
+                    YoutubeDL.getInstance()
+                        .execute(buildProbeRequest(url, null, cookieLease), taskKey, null)
+                        .out
                 }
-            return getVideoInfo(request, taskKey)
+            }
+        } finally {
+            cookieLease?.let { releaseCookieFile(it) }
         }
     }
 
@@ -358,8 +433,19 @@ object DownloadUtil {
         }
     }
 
-    private fun YoutubeDLRequest.enableCookies(userAgentString: String): YoutubeDLRequest =
-        this.addOption("--cookies", context.getCookiesFile().absolutePath).apply {
+    /**
+     * 给请求加 --cookies（只接受 vault 租借的临时文件路径）与 UA 头。
+     * cookieLease 为 null = 该站点无可用档案：不传 --cookies，不回落
+     * 明文 cookies.txt（R2 禁令）；调用方已在 lease 时记了日志。
+     */
+    private fun YoutubeDLRequest.enableCookies(
+        cookieLease: String?,
+        userAgentString: String,
+    ): YoutubeDLRequest =
+        this.apply {
+            if (cookieLease != null) {
+                addOption("--cookies", cookieLease)
+            }
             if (userAgentString.isNotEmpty()) {
                 addOption("--add-header", "User-Agent:$userAgentString")
             }
@@ -370,65 +456,6 @@ object DownloadUtil {
 
     private fun YoutubeDLRequest.useDownloadArchive(): YoutubeDLRequest =
         this.addOption("--download-archive", context.getArchiveFile().absolutePath)
-
-    @CheckResult
-    fun getCookieListFromDatabase(): Result<List<Cookie>> = runCatching {
-        CookieManager.getInstance().run {
-            if (!hasCookies()) throw Exception("There is no cookies in the database!")
-            flush()
-        }
-        SQLiteDatabase.openDatabase(
-                context.dataDir.resolve("app_webview/Default/Cookies").absolutePath,
-                null,
-                OPEN_READONLY,
-            )
-            .run {
-                val projection =
-                    arrayOf(
-                        CookieScheme.HOST,
-                        CookieScheme.EXPIRY,
-                        CookieScheme.PATH,
-                        CookieScheme.NAME,
-                        CookieScheme.VALUE,
-                        CookieScheme.SECURE,
-                    )
-                val cookieList = mutableListOf<Cookie>()
-                query("cookies", projection, null, null, null, null, null).run {
-                    while (moveToNext()) {
-                        val expiry = getLong(getColumnIndexOrThrow(CookieScheme.EXPIRY))
-                        val name = getString(getColumnIndexOrThrow(CookieScheme.NAME))
-                        val value = getString(getColumnIndexOrThrow(CookieScheme.VALUE))
-                        val path = getString(getColumnIndexOrThrow(CookieScheme.PATH))
-                        val secure = getLong(getColumnIndexOrThrow(CookieScheme.SECURE)) == 1L
-                        val hostKey = getString(getColumnIndexOrThrow(CookieScheme.HOST))
-
-                        val host = if (hostKey[0] != '.') ".$hostKey" else hostKey
-                        cookieList.add(
-                            Cookie(
-                                domain = host,
-                                name = name,
-                                value = value,
-                                path = path,
-                                secure = secure,
-                                expiry = expiry,
-                            )
-                        )
-                    }
-                    close()
-                }
-                close()
-                cookieList
-            }
-    }
-
-    fun List<Cookie>.toCookiesFileContent(): String =
-        this.fold(StringBuilder(COOKIE_HEADER)) { acc, cookie ->
-                acc.append(cookie.toNetscapeCookieString()).append("\n")
-            }
-            .toString()
-
-    fun getCookiesContentFromDatabase(): Result<String> =
-        getCookieListFromDatabase().mapCatching { it.toCookiesFileContent() }
 
     private fun YoutubeDLRequest.enableAria2c(): YoutubeDLRequest =
         this.addOption("--downloader", "libaria2c.so")
@@ -668,159 +695,166 @@ object DownloadUtil {
         if (videoInfo == null)
             return Result.failure(Throwable(context.getString(R.string.fetch_info_error_msg)))
 
-        with(downloadPreferences) {
-            val url =
-                playlistUrl.ifEmpty {
-                    videoInfo.originalUrl
-                        ?: videoInfo.webpageUrl
-                        ?: return Result.failure(
-                            Throwable(context.getString(R.string.fetch_info_error_msg))
-                        )
-                }
-            val request = YoutubeDLRequest(url)
-            val pathBuilder = StringBuilder()
-            val outputBuilder = StringBuilder()
+        val url =
+            playlistUrl.ifEmpty {
+                videoInfo.originalUrl
+                    ?: videoInfo.webpageUrl
+                    ?: return Result.failure(
+                        Throwable(context.getString(R.string.fetch_info_error_msg))
+                    )
+            }
+        // Stage-0 Cookie：执行前租借 vault 临时文件，执行完（无论成功失败）
+        // 删除；无可用档案时不传 --cookies，不回落明文 cookies.txt。
+        val cookieLease = if (downloadPreferences.cookies) leaseCookieFile(url) else null
+        return try {
+            with(downloadPreferences) {
+                val request = YoutubeDLRequest(url)
+                val pathBuilder = StringBuilder()
+                val outputBuilder = StringBuilder()
 
-            request
-                .apply {
-                    addOption("--no-mtime")
-                    //                addOption("-v")
-                    if (cookies) {
-                        enableCookies(userAgentString)
-                    }
-                    if (restrictFilenames) {
-                        addOption("--restrict-filenames")
-                    }
-                    if (proxy) {
-                        enableProxy(proxyUrl)
-                    }
-                    if (forceIpv4) {
-                        addOption("-4")
-                    }
-                    if (debug) {
-                        addOption("-v")
-                    }
-                    if (useDownloadArchive) {
-                        val archiveFile = context.getArchiveFile()
-                        val archiveFileContent = archiveFile.readText()
-                        if (archiveFileContent.contains("${videoInfo.extractor} ${videoInfo.id}")) {
-                            return Result.failure(
-                                YoutubeDLException(
-                                    context.getString(R.string.download_archive_error)
+                request
+                    .apply {
+                        addOption("--no-mtime")
+                        //                addOption("-v")
+                        if (cookies) {
+                            enableCookies(cookieLease, userAgentString)
+                        }
+                        if (restrictFilenames) {
+                            addOption("--restrict-filenames")
+                        }
+                        if (proxy) {
+                            enableProxy(proxyUrl)
+                        }
+                        if (forceIpv4) {
+                            addOption("-4")
+                        }
+                        if (debug) {
+                            addOption("-v")
+                        }
+                        if (useDownloadArchive) {
+                            val archiveFile = context.getArchiveFile()
+                            val archiveFileContent = archiveFile.readText()
+                            if (archiveFileContent.contains("${videoInfo.extractor} ${videoInfo.id}")) {
+                                return Result.failure(
+                                    YoutubeDLException(
+                                        context.getString(R.string.download_archive_error)
+                                    )
                                 )
+                            } else {
+                                useDownloadArchive()
+                            }
+                        }
+
+                        if (rateLimit && maxDownloadRate.isNumberInRange(1, 1000000)) {
+                            addOption("-r", "${maxDownloadRate}K")
+                        }
+
+                        if (playlistItem != 0 && downloadPlaylist) {
+                            addOption("--playlist-items", playlistItem)
+                            if (subdirectoryPlaylistTitle && !videoInfo.playlist.isNullOrEmpty()) {
+                                outputBuilder.append(PLAYLIST_TITLE_SUBDIRECTORY_PREFIX)
+                            }
+                            //                    addOption("--compat-options",
+                            // "no-youtube-unavailable-videos")
+                        } else {
+                            addOption("--no-playlist")
+                        }
+
+                        if (aria2c) {
+                            enableAria2c()
+                        } else if (concurrentFragments > 1) {
+                            addOption("--concurrent-fragments", concurrentFragments)
+                        }
+
+                        if (extractAudio || (videoInfo.vcodec == "none")) {
+                            if (privateDirectory) pathBuilder.append(App.privateDownloadDir)
+                            else pathBuilder.append(audioDownloadDir)
+                            addOptionsForAudioDownloads(
+                                id = videoInfo.id,
+                                preferences = downloadPreferences,
+                                playlistUrl = playlistUrl,
                             )
                         } else {
-                            useDownloadArchive()
+                            if (privateDirectory) pathBuilder.append(App.privateDownloadDir)
+                            else pathBuilder.append(videoDownloadDir)
+                            addOptionsForVideoDownloads(downloadPreferences)
                         }
-                    }
-
-                    if (rateLimit && maxDownloadRate.isNumberInRange(1, 1000000)) {
-                        addOption("-r", "${maxDownloadRate}K")
-                    }
-
-                    if (playlistItem != 0 && downloadPlaylist) {
-                        addOption("--playlist-items", playlistItem)
-                        if (subdirectoryPlaylistTitle && !videoInfo.playlist.isNullOrEmpty()) {
-                            outputBuilder.append(PLAYLIST_TITLE_SUBDIRECTORY_PREFIX)
+                        if (sponsorBlock) {
+                            addOption("--sponsorblock-remove", sponsorBlockCategory)
                         }
-                        //                    addOption("--compat-options",
-                        // "no-youtube-unavailable-videos")
-                    } else {
-                        addOption("--no-playlist")
-                    }
 
-                    if (aria2c) {
-                        enableAria2c()
-                    } else if (concurrentFragments > 1) {
-                        addOption("--concurrent-fragments", concurrentFragments)
-                    }
+                        if (createThumbnail) {
+                            addOption("--write-thumbnail")
+                            addOption("--convert-thumbnails", "png")
+                        }
+                        if (subdirectoryExtractor) {
+                            pathBuilder.append("/${videoInfo.extractorKey}")
+                        }
 
-                    if (extractAudio || (videoInfo.vcodec == "none")) {
-                        if (privateDirectory) pathBuilder.append(App.privateDownloadDir)
-                        else pathBuilder.append(audioDownloadDir)
-                        addOptionsForAudioDownloads(
-                            id = videoInfo.id,
-                            preferences = downloadPreferences,
-                            playlistUrl = playlistUrl,
-                        )
-                    } else {
-                        if (privateDirectory) pathBuilder.append(App.privateDownloadDir)
-                        else pathBuilder.append(videoDownloadDir)
-                        addOptionsForVideoDownloads(downloadPreferences)
-                    }
-                    if (sponsorBlock) {
-                        addOption("--sponsorblock-remove", sponsorBlockCategory)
-                    }
-
-                    if (createThumbnail) {
-                        addOption("--write-thumbnail")
-                        addOption("--convert-thumbnails", "png")
-                    }
-                    if (subdirectoryExtractor) {
-                        pathBuilder.append("/${videoInfo.extractorKey}")
-                    }
-
-                    if (sdcard) {
-                        addOption("-P", context.getSdcardTempDir(videoInfo.id).absolutePath)
-                    } else {
-                        addOption("-P", pathBuilder.toString())
-                    }
-
-                    videoClips.forEach {
-                        addOption(
-                            "--download-sections",
-                            "*%d-%d".format(locale = Locale.US, it.start, it.end),
-                        )
-                    }
-                    if (newTitle.isNotEmpty()) {
-                        addCommands(listOf("--replace-in-metadata", "title", ".+", newTitle))
-                    }
-                    if (Build.VERSION.SDK_INT > 23 && !sdcard)
-                        addOption("-P", "temp:" + getExternalTempDir())
-
-                    if (splitByChapter) {
-                        addOption("-o", OUTPUT_TEMPLATE_CHAPTERS)
-                        addOption("--split-chapters")
-                    }
-
-                    val output =
-                        if (splitByChapter) {
-                            OUTPUT_TEMPLATE_SPLIT
-                        } else if (videoClips.isEmpty()) {
-                            outputTemplate
+                        if (sdcard) {
+                            addOption("-P", context.getSdcardTempDir(videoInfo.id).absolutePath)
                         } else {
-                            OUTPUT_TEMPLATE_CLIPS
+                            addOption("-P", pathBuilder.toString())
                         }
 
-                    addOption("-o", outputBuilder.append(output).toString())
+                        videoClips.forEach {
+                            addOption(
+                                "--download-sections",
+                                "*%d-%d".format(locale = Locale.US, it.start, it.end),
+                            )
+                        }
+                        if (newTitle.isNotEmpty()) {
+                            addCommands(listOf("--replace-in-metadata", "title", ".+", newTitle))
+                        }
+                        if (Build.VERSION.SDK_INT > 23 && !sdcard)
+                            addOption("-P", "temp:" + getExternalTempDir())
 
-                    for (s in request.buildCommand()) Log.d(TAG, s)
-                }
-                .runCatching {
-                    YoutubeDL.getInstance()
-                        .execute(request = this, processId = taskId, callback = progressCallback)
-                }
-                .onFailure { th ->
-                    return if (
-                        sponsorBlock &&
-                            th.message?.contains("Unable to communicate with SponsorBlock API") ==
-                                true
-                    ) {
-                        th.printStackTrace()
-                        onFinishDownloading(
-                            preferences = this,
-                            videoInfo = videoInfo,
-                            downloadPath = pathBuilder.toString(),
-                            sdcardUri = sdcardUri,
-                        )
-                    } else Result.failure(th)
-                }
-            return onFinishDownloading(
-                preferences = this,
-                videoInfo = videoInfo,
-                downloadPath = pathBuilder.toString(),
-                sdcardUri = sdcardUri,
-            )
+                        if (splitByChapter) {
+                            addOption("-o", OUTPUT_TEMPLATE_CHAPTERS)
+                            addOption("--split-chapters")
+                        }
+
+                        val output =
+                            if (splitByChapter) {
+                                OUTPUT_TEMPLATE_SPLIT
+                            } else if (videoClips.isEmpty()) {
+                                outputTemplate
+                            } else {
+                                OUTPUT_TEMPLATE_CLIPS
+                            }
+
+                        addOption("-o", outputBuilder.append(output).toString())
+
+                        for (s in request.buildCommand()) Log.d(TAG, s)
+                    }
+                    .runCatching {
+                        YoutubeDL.getInstance()
+                            .execute(request = this, processId = taskId, callback = progressCallback)
+                    }
+                    .onFailure { th ->
+                        return if (
+                            sponsorBlock &&
+                                th.message?.contains("Unable to communicate with SponsorBlock API") ==
+                                    true
+                        ) {
+                            th.printStackTrace()
+                            onFinishDownloading(
+                                preferences = this,
+                                videoInfo = videoInfo,
+                                downloadPath = pathBuilder.toString(),
+                                sdcardUri = sdcardUri,
+                            )
+                        } else Result.failure(th)
+                    }
+                return onFinishDownloading(
+                    preferences = this,
+                    videoInfo = videoInfo,
+                    downloadPath = pathBuilder.toString(),
+                    sdcardUri = sdcardUri,
+                )
+            }
+        } finally {
+            cookieLease?.let { releaseCookieFile(it) }
         }
     }
 
@@ -881,35 +915,41 @@ object DownloadUtil {
         progressCallback: ((Float, Long, String) -> Unit),
     ): Result<YoutubeDLResponse> {
         val urlList = urlString.split(Regex("[\n ]")).filter { it.isNotBlank() }
-
-        val request =
-            with(preferences) {
-                YoutubeDLRequest(urlList).apply {
-                    commandDirectory.takeIf { it.isNotEmpty() }?.let { addOption("-P", it) }
-                    addOption("--newline")
-                    if (aria2c) {
-                        enableAria2c()
-                    }
-                    if (useDownloadArchive) {
-                        useDownloadArchive()
-                    }
-                    if (restrictFilenames) {
-                        addOption("--restrict-filenames")
-                    }
-                    addOption(
-                        "--config-locations",
-                        FileUtil.writeContentToFile(template.template, context.getConfigFile())
-                            .absolutePath,
-                    )
-                    if (cookies) {
-                        enableCookies(userAgentString)
+        // 自定义命令也走 vault：多链接时只取首条的站点（Cookie 按站点隔离）。
+        val cookieLease =
+            if (preferences.cookies) urlList.firstOrNull()?.let { leaseCookieFile(it) } else null
+        return try {
+            val request =
+                with(preferences) {
+                    YoutubeDLRequest(urlList).apply {
+                        commandDirectory.takeIf { it.isNotEmpty() }?.let { addOption("-P", it) }
+                        addOption("--newline")
+                        if (aria2c) {
+                            enableAria2c()
+                        }
+                        if (useDownloadArchive) {
+                            useDownloadArchive()
+                        }
+                        if (restrictFilenames) {
+                            addOption("--restrict-filenames")
+                        }
+                        addOption(
+                            "--config-locations",
+                            FileUtil.writeContentToFile(template.template, context.getConfigFile())
+                                .absolutePath,
+                        )
+                        if (cookies) {
+                            enableCookies(cookieLease, userAgentString)
+                        }
                     }
                 }
-            }
 
-        return runCatching {
-            YoutubeDL.getInstance()
-                .execute(request = request, processId = taskId, callback = progressCallback)
+            runCatching {
+                YoutubeDL.getInstance()
+                    .execute(request = request, processId = taskId, callback = progressCallback)
+            }
+        } finally {
+            cookieLease?.let { releaseCookieFile(it) }
         }
     }
 
@@ -922,65 +962,72 @@ object DownloadUtil {
             val taskId = Downloader.makeKey(url = url, templateName = template.name)
             val notificationId = taskId.toNotificationId()
             val urlList = url.split(Regex("[\n ]")).filter { it.isNotBlank() }
+            // 自定义命令也走 vault：多链接时只取首条的站点（Cookie 按站点隔离）。
+            val cookieLease =
+                if (cookies) urlList.firstOrNull()?.let { leaseCookieFile(it) } else null
 
             ToastUtil.makeToastSuspend(context.getString(R.string.start_execute))
-            val request =
-                YoutubeDLRequest(urlList).apply {
-                    commandDirectory.takeIf { it.isNotEmpty() }?.let { addOption("-P", it) }
-                    addOption("--newline")
-                    if (aria2c) {
-                        enableAria2c()
-                    }
-                    if (useDownloadArchive) {
-                        useDownloadArchive()
-                    }
-                    if (restrictFilenames) {
-                        addOption("--restrict-filenames")
-                    }
-                    addOption(
-                        "--config-locations",
-                        FileUtil.writeContentToFile(template.template, context.getConfigFile())
-                            .absolutePath,
-                    )
-                    if (cookies) {
-                        enableCookies(userAgentString)
-                    }
-                }
-
-            onProcessStarted()
-            withContext(Dispatchers.Main) { onTaskStarted(template, url) }
-            runCatching {
-                    val response =
-                        YoutubeDL.getInstance().execute(request = request, processId = taskId) {
-                            progress,
-                            _,
-                            text ->
-                            NotificationUtil.makeNotificationForCustomCommand(
-                                notificationId = notificationId,
-                                taskId = taskId,
-                                progress = progress.toInt(),
-                                templateName = template.name,
-                                taskUrl = url,
-                                text = text,
-                            )
-                            Downloader.updateTaskOutput(
-                                template = template,
-                                url = url,
-                                line = text,
-                                progress = progress,
-                            )
+            try {
+                val request =
+                    YoutubeDLRequest(urlList).apply {
+                        commandDirectory.takeIf { it.isNotEmpty() }?.let { addOption("-P", it) }
+                        addOption("--newline")
+                        if (aria2c) {
+                            enableAria2c()
                         }
-                    onTaskEnded(template, url, response.out + "\n" + response.err)
-                }
-                .onFailure {
-                    it.printStackTrace()
-                    if (it is YoutubeDL.CanceledException) return@onFailure
-                    it.message.run {
-                        if (isNullOrEmpty()) onTaskEnded(template, url)
-                        else onTaskError(this, template, url)
+                        if (useDownloadArchive) {
+                            useDownloadArchive()
+                        }
+                        if (restrictFilenames) {
+                            addOption("--restrict-filenames")
+                        }
+                        addOption(
+                            "--config-locations",
+                            FileUtil.writeContentToFile(template.template, context.getConfigFile())
+                                .absolutePath,
+                        )
+                        if (cookies) {
+                            enableCookies(cookieLease, userAgentString)
+                        }
                     }
-                }
-            onProcessEnded()
+
+                onProcessStarted()
+                withContext(Dispatchers.Main) { onTaskStarted(template, url) }
+                runCatching {
+                        val response =
+                            YoutubeDL.getInstance().execute(request = request, processId = taskId) {
+                                progress,
+                                _,
+                                text ->
+                                NotificationUtil.makeNotificationForCustomCommand(
+                                    notificationId = notificationId,
+                                    taskId = taskId,
+                                    progress = progress.toInt(),
+                                    templateName = template.name,
+                                    taskUrl = url,
+                                    text = text,
+                                )
+                                Downloader.updateTaskOutput(
+                                    template = template,
+                                    url = url,
+                                    line = text,
+                                    progress = progress,
+                                )
+                            }
+                        onTaskEnded(template, url, response.out + "\n" + response.err)
+                    }
+                    .onFailure {
+                        it.printStackTrace()
+                        if (it is YoutubeDL.CanceledException) return@onFailure
+                        it.message.run {
+                            if (isNullOrEmpty()) onTaskEnded(template, url)
+                            else onTaskError(this, template, url)
+                        }
+                    }
+                onProcessEnded()
+            } finally {
+                cookieLease?.let { releaseCookieFile(it) }
+            }
         }
     }
 

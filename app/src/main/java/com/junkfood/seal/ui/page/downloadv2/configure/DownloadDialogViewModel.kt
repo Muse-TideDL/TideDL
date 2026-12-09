@@ -1,13 +1,19 @@
 package com.junkfood.seal.ui.page.downloadv2.configure
 
+import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.junkfood.seal.App
 import com.junkfood.seal.database.objects.CommandTemplate
 import com.junkfood.seal.download.DownloaderV2
 import com.junkfood.seal.download.Task
+import com.junkfood.seal.tidedl.TideDlBridge
 import com.junkfood.seal.util.DownloadUtil
 import com.junkfood.seal.util.PlaylistResult
 import com.junkfood.seal.util.VideoInfo
+import com.tidedl.core.engine.SplitPlan
+import com.tidedl.core.preview.PreviewModel
+import com.tidedl.core.router.MediaKind
 import com.yausername.youtubedl_android.YoutubeDL
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -19,14 +25,29 @@ import kotlinx.coroutines.withContext
 
 private const val TAG = "DownloadDialogViewModel"
 
-class DownloadDialogViewModel(private val downloader: DownloaderV2) : ViewModel() {
+class DownloadDialogViewModel(
+    private val downloader: DownloaderV2,
+    private val tideDlBridge: TideDlBridge,
+) : ViewModel() {
 
     sealed interface SelectionState {
         data object Idle : SelectionState
 
         data class PlaylistSelection(val result: PlaylistResult) : SelectionState
 
-        data class FormatSelection(val info: VideoInfo) : SelectionState
+        /**
+         * Stage-0 TideDL 增强字段（全可选，默认缺省；旧调用方不受影响）：
+         * previewModel = 标题/封面/作者/时长/图库；suggestedOutputPath = 按命名
+         * 模板渲染的“将保存为”路径（仅展示，实际下载仍用 yt-dlp -o 模板）；
+         * splitPlan = 混合帖的拆分子任务计划（仅视频子任务可在阶段 0 入队，
+         * 图片子任务尚无执行路径，见 STAGE0_REPORT）。
+         */
+        data class FormatSelection(
+            val info: VideoInfo,
+            val previewModel: PreviewModel? = null,
+            val suggestedOutputPath: String? = null,
+            val splitPlan: SplitPlan? = null,
+        ) : SelectionState
     }
 
     sealed interface SheetState {
@@ -112,6 +133,46 @@ class DownloadDialogViewModel(private val downloader: DownloaderV2) : ViewModel(
         mSheetStateFlow.update { SheetState.Configure(action.urlList) }
     }
 
+    /**
+     * Stage-0 预览增强：probe 出的 VideoInfo → TideDL PreviewModel / SplitPlan。
+     * - 路由不支持（UNSUPPORTED）时不增强，照常走 Seal 原流程（yt-dlp 通用解析
+     *   可能仍能下，fallbackNote 已记日志）。
+     * - 只有图库/混合帖才多跑一次 --dump-single-json 取原文抽图；普通视频
+     *   只用 VideoInfo 做预览，避免重复大 dump。
+     * - 任何一步失败都回落到纯 VideoInfo 的 FormatSelection，不阻塞下载。
+     */
+    private fun enrichFormatSelection(
+        url: String,
+        info: VideoInfo,
+        preferences: DownloadUtil.DownloadPreferences,
+        audioOnly: Boolean,
+    ): SelectionState.FormatSelection {
+        val route = tideDlBridge.route(url)
+        if (route.kind == MediaKind.UNSUPPORTED) {
+            Log.d(TAG, "路由不支持，跳过 TideDL 预览增强：$url reason=${route.reason}")
+            return SelectionState.FormatSelection(info = info)
+        }
+        val rawJson =
+            if (route.kind == MediaKind.GALLERY || route.kind == MediaKind.MIXED_POST) {
+                DownloadUtil.fetchVideoInfoJsonFromUrl(url = url, preferences = preferences)
+                    .getOrNull()
+            } else {
+                null
+            }
+        val (_, preview, splitPlan) =
+            runCatching { tideDlBridge.buildPreview(route, info, rawJson) }
+                .getOrElse {
+                    Log.w(TAG, "TideDL 预览增强失败，回落纯 VideoInfo：$url", it)
+                    return SelectionState.FormatSelection(info = info)
+                }
+        return SelectionState.FormatSelection(
+            info = info,
+            previewModel = preview,
+            suggestedOutputPath = tideDlBridge.suggestedOutputPath(info, audioOnly),
+            splitPlan = splitPlan,
+        )
+    }
+
     private fun fetchPlaylist(action: Action.FetchPlaylist) {
         val (url, preferences) = action
 
@@ -122,6 +183,18 @@ class DownloadDialogViewModel(private val downloader: DownloaderV2) : ViewModel(
                         downloadPreferences = preferences,
                     )
                     .onSuccess { info ->
+                        // 预览增强含阻塞 probe（图库/混合帖取原文 JSON），留在 IO 线程做。
+                        val enriched =
+                            if (info is VideoInfo) {
+                                enrichFormatSelection(
+                                    url = url,
+                                    info = info,
+                                    preferences = preferences,
+                                    audioOnly = preferences.extractAudio,
+                                )
+                            } else {
+                                null
+                            }
                         withContext(Dispatchers.Main) {
                             when (info) {
                                 is PlaylistResult -> {
@@ -132,7 +205,7 @@ class DownloadDialogViewModel(private val downloader: DownloaderV2) : ViewModel(
 
                                 is VideoInfo -> {
                                     mSelectionStateFlow.update {
-                                        SelectionState.FormatSelection(info = info)
+                                        enriched ?: SelectionState.FormatSelection(info = info)
                                     }
                                 }
                             }
@@ -157,10 +230,16 @@ class DownloadDialogViewModel(private val downloader: DownloaderV2) : ViewModel(
                         taskKey = "FetchFormat_$url",
                     )
                     .onSuccess { info ->
+                        // 预览增强含阻塞 probe（图库/混合帖取原文 JSON），留在 IO 线程做。
+                        val enriched =
+                            enrichFormatSelection(
+                                url = url,
+                                info = info,
+                                preferences = preferences,
+                                audioOnly = audioOnly,
+                            )
                         withContext(Dispatchers.Main) {
-                            mSelectionStateFlow.update {
-                                SelectionState.FormatSelection(info = info)
-                            }
+                            mSelectionStateFlow.update { enriched }
                             hideDialog()
                         }
                     }
@@ -178,7 +257,30 @@ class DownloadDialogViewModel(private val downloader: DownloaderV2) : ViewModel(
         urlList: List<String>,
         preferences: DownloadUtil.DownloadPreferences,
     ) {
-        urlList.forEach { downloader.enqueue(Task(url = it, preferences = preferences)) }
+        // Stage-0 参数对照（仅对照，不执行）：入队前为每个链接生成 yt-dlp
+        // 参数并做不变量校验、记日志；校验问题只记日志，不阻塞入队。
+        // 命名建议同样只记日志（展示用）；实际下载仍用 yt-dlp -o 模板。
+        // 执行、状态、进度、取消、落库仍全部走 Seal 的 DownloaderV2。
+        val selection = mSelectionStateFlow.value as? SelectionState.FormatSelection
+        urlList.forEach { url ->
+            val route = tideDlBridge.route(url)
+            runCatching {
+                tideDlBridge.checkEnqueueArgs(
+                    sourceUrl = route.normalizedUrl,
+                    kind = route.kind,
+                    preferences = preferences,
+                    outputDir = App.videoDownloadDir,
+                    outputTemplate = DownloadUtil.BASENAME,
+                )
+            }.onFailure { Log.w(TAG, "TideDL 参数对照失败：$url", it) }
+            selection?.info?.let { info ->
+                Log.d(
+                    TAG,
+                    "建议保存为：${tideDlBridge.suggestedOutputPath(info, preferences.extractAudio)}",
+                )
+            }
+            downloader.enqueue(Task(url = url, preferences = preferences))
+        }
         hideDialog()
     }
 
@@ -210,6 +312,17 @@ class DownloadDialogViewModel(private val downloader: DownloaderV2) : ViewModel(
     private fun showDialog(action: Action.ShowSheet) {
         val urlList = action.urlList
         if (!urlList.isNullOrEmpty()) {
+            // Stage-0 入口路由：每个进弹窗的链接先过 LinkRouter，记 kind/site，
+            // 供后续预览增强与参数对照使用；不支持的链接不拦截（yt-dlp 通用
+            // 解析可能仍能下），只记日志。
+            urlList.forEach { url ->
+                val route = tideDlBridge.route(url)
+                Log.d(
+                    TAG,
+                    "入口路由：$url -> kind=${route.kind} site=${route.site?.id} " +
+                        "normalized=${route.normalizedUrl} reason=${route.reason}",
+                )
+            }
             mSheetStateFlow.update { SheetState.Configure(urlList) }
         } else {
             mSheetStateFlow.update { SheetState.InputUrl }

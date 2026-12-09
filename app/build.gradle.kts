@@ -160,6 +160,9 @@ kotlin { jvmToolchain(21) }
 
 dependencies {
     implementation(project(":color"))
+    // TideDL core: routing / preview / split / naming / cookie-vault models.
+    // Stage-0: parameter generation + mapping only; execution stays in DownloaderV2.
+    implementation(project(":tidedl-core"))
 
     implementation(libs.bundles.core)
 

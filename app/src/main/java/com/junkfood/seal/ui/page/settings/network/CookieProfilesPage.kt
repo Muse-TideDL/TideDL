@@ -73,7 +73,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.junkfood.seal.R
-import com.junkfood.seal.database.objects.CookieProfile
+import com.tidedl.core.cookie.CookieProfile
 import com.junkfood.seal.ui.common.HapticFeedback.slightHapticFeedback
 import com.junkfood.seal.ui.common.booleanState
 import com.junkfood.seal.ui.component.BackButton
@@ -89,10 +89,6 @@ import com.junkfood.seal.ui.component.TextButtonWithIcon
 import com.junkfood.seal.ui.theme.SealTheme
 import com.junkfood.seal.ui.theme.generateLabelColor
 import com.junkfood.seal.util.COOKIES
-import com.junkfood.seal.util.DownloadUtil
-import com.junkfood.seal.util.DownloadUtil.toCookiesFileContent
-import com.junkfood.seal.util.FileUtil
-import com.junkfood.seal.util.FileUtil.getCookiesFile
 import com.junkfood.seal.util.PreferenceUtil.getBoolean
 import com.junkfood.seal.util.PreferenceUtil.updateBoolean
 import com.junkfood.seal.util.USER_AGENT
@@ -125,20 +121,15 @@ fun CookieProfilePage(
     var showHelpDialog by remember { mutableStateOf(false) }
     val view = LocalView.current
 
-    var cookieList by remember { mutableStateOf(listOf<Cookie>()) }
-
     var shouldUpdateCookies by remember { mutableStateOf(false) }
 
     var showEditDialog by remember { mutableStateOf(false) }
     var showDeleteDialog by remember { mutableStateOf(false) }
 
+    // Stage-0：不再从 WebView 私有 SQLite 读 Cookie、也不再写明文 cookies.txt。
+    // 档案只在 vault 里（Keystore 加密）；这里只做一次重读刷新。
     DisposableEffect(shouldUpdateCookies) {
-        scope.launch(Dispatchers.IO) {
-            DownloadUtil.getCookieListFromDatabase().getOrNull()?.let {
-                cookieList = it
-                FileUtil.writeContentToFile(it.toCookiesFileContent(), context.getCookiesFile())
-            }
-        }
+        cookiesViewModel.refresh()
         onDispose { shouldUpdateCookies = false }
     }
 
@@ -149,7 +140,7 @@ fun CookieProfilePage(
             uri?.let {
                 scope.launch(Dispatchers.IO) {
                     context.contentResolver.openOutputStream(uri)?.use {
-                        it.write(cookieList.toCookiesFileContent().toByteArray())
+                        it.write(cookiesViewModel.exportAllNetscape().toByteArray())
                     }
                 }
             }
@@ -201,7 +192,7 @@ fun CookieProfilePage(
                         DropdownMenuItem(
                             leadingIcon = { Icon(Icons.Outlined.FileCopy, null) },
                             text = { Text(stringResource(id = R.string.export_to_file)) },
-                            enabled = cookieList.isNotEmpty(),
+                            enabled = cookies.isNotEmpty(),
                             onClick = {
                                 expanded = false
                                 exportLauncher.launch(
@@ -248,7 +239,8 @@ fun CookieProfilePage(
             itemsIndexed(cookies) { _, item ->
                 PreferenceItemVariant(
                     modifier = Modifier.padding(vertical = 4.dp),
-                    title = item.url,
+                    title = item.label ?: item.siteKey,
+                    description = item.label?.let { item.siteKey },
                     onClick = {
                         cookiesViewModel.setEditingProfile(item)
                         showEditDialog = true
@@ -274,8 +266,8 @@ fun CookieProfilePage(
             }
             item {
                 androidx.compose.material3.HorizontalDivider()
-                val cookiesCount = cookieList.size
-                val siteCount = cookieList.distinctBy { it.domain }.size
+                val cookiesCount = cookies.sumOf { it.cookieCount }
+                val siteCount = cookies.size
                 Text(
                     text = stringResource(R.string.cookies_in_database, cookiesCount, siteCount),
                     style = MaterialTheme.typography.bodySmall,
@@ -289,7 +281,6 @@ fun CookieProfilePage(
         CookieGeneratorDialog(
             cookiesViewModel = cookiesViewModel,
             navigateToCookieGeneratorPage = {
-                cookiesViewModel.updateCookieProfile()
                 navigateToCookieGeneratorPage()
             },
         ) {
@@ -311,6 +302,8 @@ fun CookieProfilePage(
     if (showClearCookieDialog) {
         ClearCookiesDialog(onDismissRequest = { showClearCookieDialog = false }) {
             view.slightHapticFeedback()
+            // WebView 侧清 Cookie + vault 侧清档案；两者都清才算“清除全部”。
+            cookiesViewModel.clearAll()
             scope
                 .launch(Dispatchers.IO) { CookieManager.getInstance().removeAllCookies(null) }
                 .invokeOnCompletion { shouldUpdateCookies = true }
@@ -326,8 +319,7 @@ fun CookieGeneratorDialog(
 ) {
 
     val state by cookiesViewModel.stateFlow.collectAsStateWithLifecycle()
-    val profile = state.editingCookieProfile
-    val url = profile.url
+    val url = state.editingLoginUrl
 
     LaunchedEffect(Unit) { withContext(Dispatchers.IO) { CookieManager.getInstance().flush() } }
     AlertDialog(
@@ -359,8 +351,9 @@ fun CookieGeneratorDialog(
         },
         dismissButton = { DismissButton { onDismissRequest() } },
         confirmButton = {
+            // 手动导入途径：对话框本身不收 Netscape 文本（无内容可存），确认仅关闭；
+            // 登录态的导入在 WebView 页关闭时由 refreshFromWebView 完成。
             ConfirmButton(enabled = url.isNotEmpty()) {
-                cookiesViewModel.updateCookieProfile()
                 onDismissRequest()
             }
         },
@@ -376,7 +369,10 @@ fun DeleteCookieDialog(cookiesViewModel: CookiesViewModel, onDismissRequest: () 
         text = {
             Text(
                 stringResource(R.string.remove_cookie_profile_desc)
-                    .format(state.editingCookieProfile.url),
+                    .format(
+                        state.editingProfile?.label ?: state.editingProfile?.siteKey
+                            ?: state.editingLoginUrl
+                    ),
                 style = LocalTextStyle.current.copy(lineBreak = LineBreak.Paragraph),
             )
         },
@@ -462,13 +458,13 @@ fun CookiesQuickSettingsDialog(
                                     Modifier.padding(end = 12.dp)
                                         .size(16.dp)
                                         .background(
-                                            color = it.url.hashCode().generateLabelColor(),
+                                            color = it.siteKey.hashCode().generateLabelColor(),
                                             shape = CircleShape,
                                         )
                                         .clearAndSetSemantics {}
                             ) {}
                             Text(
-                                text = it.url
+                                text = it.label ?: it.siteKey
                                 //                                , style =
                                 // MaterialTheme.typography.labelLarge
                                 ,
@@ -502,7 +498,16 @@ private fun CookiesQuickSettingsDialogPreview() {
                 mutableListOf<CookieProfile>().apply {
                     repeat(4) {
                         add(
-                            CookieProfile(id = it, url = "https://www.example$it.com", content = "")
+                            CookieProfile(
+                                id = "preview-$it",
+                                siteKey = "example$it.com",
+                                label = null,
+                                ciphertextBase64 = "preview-ciphertext",
+                                ivBase64 = "preview-iv",
+                                keyAlias = "preview",
+                                cookieCount = 3,
+                                createdAtMillis = 0L,
+                            )
                         )
                     }
                 },
