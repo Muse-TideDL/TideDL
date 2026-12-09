@@ -165,6 +165,17 @@ fun NavigationDrawerSheetContent(
     footer: @Composable (() -> Unit)? = null,
 ) {
     val scope = rememberCoroutineScope()
+    // 2026-12-10 第二轮修复：先导航、再关抽屉。
+    // 之前 9 个抽屉项都是 scope.launch { drawerState.close() }
+    // .invokeOnCompletion { onNavigateToRoute(...) }：close() 要等关闭动画
+    // 在主线程跑完才返回，主线程一卡点击就表现为“没反应”，导航被动画
+    // gate 住。抽屉包在 NavHost 外层（AppEntry），导航后抽屉不卸载，
+    // 此时再关是安全的；底部导航栏（NavigationRailContent）本来就是
+    // 直接 onNavigateToRoute，不等 close。
+    fun navigate(route: String) {
+        onNavigateToRoute(route)
+        scope.launch { onDismissRequest() }
+    }
     Column(
         modifier =
             modifier
@@ -179,9 +190,7 @@ fun NavigationDrawerSheetContent(
                 label = { Text(stringResource(R.string.download_queue)) },
                 icon = { Icon(Icons.Filled.Download, null) },
                 onClick = {
-                    scope
-                        .launch { onDismissRequest() }
-                        .invokeOnCompletion { onNavigateToRoute(Route.HOME) }
+                    navigate(Route.HOME)
                 },
                 selected = currentRoute == Route.HOME,
             )
@@ -189,9 +198,7 @@ fun NavigationDrawerSheetContent(
                 label = { Text(stringResource(R.string.downloads_history)) },
                 icon = { Icon(Icons.Outlined.Subscriptions, null) },
                 onClick = {
-                    scope
-                        .launch { onDismissRequest() }
-                        .invokeOnCompletion { onNavigateToRoute(Route.DOWNLOADS) }
+                    navigate(Route.DOWNLOADS)
                 },
                 selected = currentRoute == Route.DOWNLOADS,
             )
@@ -199,9 +206,7 @@ fun NavigationDrawerSheetContent(
                 label = { Text(stringResource(R.string.custom_command)) },
                 icon = { Icon(Icons.Outlined.Terminal, null) },
                 onClick = {
-                    scope
-                        .launch { onDismissRequest() }
-                        .invokeOnCompletion { onNavigateToRoute(Route.TASK_LIST) }
+                    navigate(Route.TASK_LIST)
                 },
                 selected = currentRoute == Route.TASK_LIST,
             )
@@ -209,9 +214,7 @@ fun NavigationDrawerSheetContent(
                 label = { Text(stringResource(R.string.settings)) },
                 icon = { Icon(Icons.Outlined.Settings, null) },
                 onClick = {
-                    scope
-                        .launch { onDismissRequest() }
-                        .invokeOnCompletion { onNavigateToRoute(Route.SETTINGS) }
+                    navigate(Route.SETTINGS)
                 },
                 selected = currentRoute == Route.SETTINGS_PAGE,
             )
@@ -235,11 +238,7 @@ fun NavigationDrawerSheetContent(
                     label = { Text(stringResource(R.string.general_settings)) },
                     icon = { Icon(Icons.Rounded.SettingsApplications, null) },
                     onClick = {
-                        scope
-                            .launch { onDismissRequest() }
-                            .invokeOnCompletion {
-                                onNavigateToRoute(Route.GENERAL_DOWNLOAD_PREFERENCES)
-                            }
+                        navigate(Route.GENERAL_DOWNLOAD_PREFERENCES)
                     },
                     selected = currentRoute == Route.GENERAL_DOWNLOAD_PREFERENCES,
                 )
@@ -248,9 +247,7 @@ fun NavigationDrawerSheetContent(
                     label = { Text(stringResource(R.string.download_directory)) },
                     icon = { Icon(Icons.Rounded.Folder, null) },
                     onClick = {
-                        scope
-                            .launch { onDismissRequest() }
-                            .invokeOnCompletion { onNavigateToRoute(Route.DOWNLOAD_DIRECTORY) }
+                        navigate(Route.DOWNLOAD_DIRECTORY)
                     },
                     selected = currentRoute == Route.DOWNLOAD_DIRECTORY,
                 )
@@ -259,9 +256,7 @@ fun NavigationDrawerSheetContent(
                     label = { Text(stringResource(R.string.cookies)) },
                     icon = { Icon(Icons.Rounded.Cookie, null) },
                     onClick = {
-                        scope
-                            .launch { onDismissRequest() }
-                            .invokeOnCompletion { onNavigateToRoute(Route.COOKIE_PROFILE) }
+                        navigate(Route.COOKIE_PROFILE)
                     },
                     selected = currentRoute == Route.COOKIE_PROFILE,
                 )
@@ -270,9 +265,7 @@ fun NavigationDrawerSheetContent(
                     label = { Text(stringResource(R.string.trouble_shooting)) },
                     icon = { Icon(Icons.Rounded.BugReport, null) },
                     onClick = {
-                        scope
-                            .launch { onDismissRequest() }
-                            .invokeOnCompletion { onNavigateToRoute(Route.TROUBLESHOOTING) }
+                        navigate(Route.TROUBLESHOOTING)
                     },
                     selected = currentRoute == Route.TROUBLESHOOTING,
                 )
@@ -281,9 +274,7 @@ fun NavigationDrawerSheetContent(
                     label = { Text(stringResource(R.string.about)) },
                     icon = { Icon(Icons.Rounded.Info, null) },
                     onClick = {
-                        scope
-                            .launch { onDismissRequest() }
-                            .invokeOnCompletion { onNavigateToRoute(Route.ABOUT) }
+                        navigate(Route.ABOUT)
                     },
                     selected = currentRoute == Route.ABOUT,
                 )
