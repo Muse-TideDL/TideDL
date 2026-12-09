@@ -409,7 +409,6 @@ class TideDlSchedulerAdapter(
             Task.RestartableAction.FetchInfo -> SealRestartableAction.FetchInfo
             Task.RestartableAction.Download -> SealRestartableAction.Download
         }
-    }
 
     // ------------------------------------------------------------------
     // 回退开关（M1_INTEGRATION.md §9：关掉即回 stage-0）
