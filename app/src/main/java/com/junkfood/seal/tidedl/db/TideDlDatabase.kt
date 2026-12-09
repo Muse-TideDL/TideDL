@@ -101,7 +101,7 @@ data class DownloadTaskEntity(
 /** `legacy_id_map` 的 Room 实体：`DownloadTask.id` ↔ Seal `Task.id` 双向映射。 */
 @Entity(
     tableName = "legacy_id_map",
-    indices = [Index(value = ["taskId"], unique = true, name = "index_legacy_id_map_task_id")],
+    indices = [Index(value = ["task_id"], unique = true, name = "index_legacy_id_map_task_id")],
 )
 data class LegacyIdMapEntity(
     @PrimaryKey @ColumnInfo(name = "seal_id") val sealId: String,
