@@ -13,7 +13,7 @@ Azərbaycanca
 </p>
 
 
-[![F-Droid](https://img.shields.io/f-droid/v/com.junkfood.seal?color=b4eb12&label=F-Droid&logo=fdroid&logoColor=1f78d2)](https://f-droid.org/en/packages/com.junkfood.seal)
+[![F-Droid](https://img.shields.io/f-droid/v/com.tidedl.app?color=b4eb12&label=F-Droid&logo=fdroid&logoColor=1f78d2)](https://f-droid.org/en/packages/com.tidedl.app)
 [![GitHub buraxılışı (ən son tarixə görə)](https://img.shields.io/github/v/release/JunkFood02/Seal?color=black&label=Stable&logo=github)](https://github.com/JunkFood02/Seal/releases/latest/)
 [![GitHub buraxılışı (ilkin buraxılışlar daxil olmaqla son tarix)](https://img.shields.io/github/v/release/JunkFood02/Seal?include_prereleases&label=Preview&logo=Github)](https://github.com/JunkFood02/Seal/releases/)
 [![Dəyişikliklər jurnalın saxla](https://img.shields.io/badge/Changelog-lightgray?style=flat&color=gray&logo=keep-a-changelog)](https://github.com/JunkFood02/Seal/blob/main/CHANGELOG.md)
@@ -76,11 +76,11 @@ Azərbaycanca
 - Ən son stabil versiyanı [GitHub buraxılışlarından](https://github.com/JunkFood02/Seal/releases/latest) yüklə
   - Yeni xüsusiyyətləri & dəyişiklikləri sınamağımıza kömək etmək üçün [buraxılışdan əvvəl](https://github.com/JunkFood02/Seal/releases/) versiyaların quraşdır
     
-- Həmçinin stabil buraxılışlar [F-Droid](https://f-droid.org/packages/com.junkfood.seal/)-də mövcuddur
+- Həmçinin stabil buraxılışlar [F-Droid](https://f-droid.org/packages/com.tidedl.app/)-də mövcuddur
  
 <!-- [<img src="https://fdroid.gitlab.io/artwork/badge/get-it-on.png"
      alt="F-Droid-də əldə et"
-     height="70">](https://f-droid.org/packages/com.junkfood.seal/) -->
+     height="70">](https://f-droid.org/packages/com.tidedl.app/) -->
 
 ## 💬 Əlaqə
 

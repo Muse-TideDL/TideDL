@@ -17,7 +17,7 @@ import com.tidedl.core.router.MediaKind
  * 壳工程把 Seal 的 VideoInfo / DownloadPreferences 先翻译成这里的
  * 中性输入（[SealProbeInput] / [SealPreferencesInput]），再调本层。
  * 这样映射逻辑可以进 run_tests.sh 的纯 Kotlin 测试覆盖，而 Android
- * 壳只剩薄薄一层调用（见 seal-copy 的 `com.junkfood.seal.tidedl.TideDlBridge`）。
+ * 壳只剩薄薄一层调用（见 seal-copy 的 `com.tidedl.app.tidedl.TideDlBridge`）。
  *
  * 约束（M1_INTEGRATION.md §2，阶段 0）：
  * - 本层只做“算”：路由、预览模型、拆分计划、参数生成、参数校验、命名渲染。

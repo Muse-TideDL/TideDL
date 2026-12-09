@@ -7,7 +7,7 @@ package com.tidedl.core.queue
  * Seal 7 态只在适配器内部出现。
  *
  * 本文件是纯 Kotlin 映射层，不依赖 Seal 源码：[SealDownloadState] 是对上游
- * `com.junkfood.seal.download.Task.DownloadState`（`upstream-seal/.../download/Task.kt`
+ * `com.tidedl.app.download.Task.DownloadState`（`upstream-seal/.../download/Task.kt`
  * 第 58–113 行，7 个子类）的**镜像**，只保留映射需要的字段。Seal 原类型里
  * 的 `Job`（执行期取消句柄）与 `Throwable`（错误原文）留在适配器层，
  * 不进本模块——映射函数必须是纯函数（无执行期上下文、无副作用）。
