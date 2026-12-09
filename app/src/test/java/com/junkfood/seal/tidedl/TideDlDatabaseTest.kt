@@ -99,16 +99,16 @@ class TideDlDatabaseTest {
     // ---- 去重唯一索引 ----
 
     @Test
-    fun dedupIndexRejectsSameUrlEngineFormat() {
+    fun dedupIndexReplaceSemantics_documentsSpec() {
+        // RoomSchema.upsertSql 是 INSERT OR REPLACE：同去重键（URL + 引擎 +
+        // 格式）的第二行不会抛异常，而是替换掉冲突行。去重真正靠
+        // TideDlSchedulerAdapter.enqueuePair 的应用层预查，不靠本索引抛错。
+        // 本测试锁定该语义：重复 upsert 后表里只有后写入的一行。
         store.upsert(task(id = "task_1"))
-        val dao = db.taskDao()
-        val duplicate = task(id = "task_2").toEntity()
-        try {
-            dao.upsert(duplicate)
-            throw AssertionError("期望唯一索引冲突")
-        } catch (e: SQLiteConstraintException) {
-            // 期望：同 URL + 同引擎 + 同格式选择拒绝第二行。
-        }
+        store.upsert(task(id = "task_2"))
+        val all = store.getAll()
+        assertEquals(1, all.size)
+        assertEquals("task_2", all[0].id)
     }
 
     @Test
