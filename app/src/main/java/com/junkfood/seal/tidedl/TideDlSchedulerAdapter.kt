@@ -71,7 +71,11 @@ class TideDlSchedulerAdapter(
     /** 启动：注册调度器监听（状态变更时泵）与 V2 状态同步收集。 */
     fun start() {
         scheduler.addListener(object : QueueListener {
-            override fun onTaskStateChanged(task: DownloadTask) {
+            override fun onTaskChanged(task: DownloadTask) {
+                scope.launch { pump() }
+            }
+
+            override fun onQueueChanged(activeCount: Int, queuedCount: Int) {
                 scope.launch { pump() }
             }
         })
