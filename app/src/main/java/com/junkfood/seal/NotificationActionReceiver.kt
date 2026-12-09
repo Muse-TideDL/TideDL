@@ -7,9 +7,14 @@ import android.content.Intent
 import android.util.Log
 import com.junkfood.seal.App.Companion.context
 import com.junkfood.seal.download.DownloaderV2
+import com.junkfood.seal.tidedl.TideDlSchedulerAdapter
 import com.junkfood.seal.util.NotificationUtil
 import com.junkfood.seal.util.ToastUtil
 import com.yausername.youtubedl_android.YoutubeDL
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import org.koin.core.component.KoinComponent
 import org.koin.core.component.get
 
@@ -51,6 +56,25 @@ class NotificationActionReceiver : BroadcastReceiver(), KoinComponent {
     private fun cancelTask(taskId: String?, notificationId: Int) {
         if (taskId.isNullOrEmpty()) return
         NotificationUtil.cancelNotification(notificationId)
+        // 阶段 1：先走调度器取消（Room 为事实来源，进度保留在 Room）；
+        // 未映射（自定义命令/旧任务）或失败时回落原有逻辑（V2 cancel →
+        // destroyProcessById + legacy onProcessCanceled）。
+        val adapter = runCatching { get<TideDlSchedulerAdapter>() }.getOrNull()
+        if (adapter != null) {
+            CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                val handled = runCatching { adapter.cancelBySealId(taskId) }.getOrDefault(false)
+                if (!handled) {
+                    cancelViaDownloader(taskId)
+                } else {
+                    Log.d(TAG, "Task (id:$taskId) was cancelled via scheduler.")
+                }
+            }
+            return
+        }
+        cancelViaDownloader(taskId)
+    }
+
+    private fun cancelViaDownloader(taskId: String) {
         val res = downloader.cancel(taskId)
         if (res) {
             Log.d(TAG, "Task (id:$taskId) was killed.")

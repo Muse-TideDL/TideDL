@@ -6,6 +6,7 @@ import com.tidedl.core.engine.EngineArgsTest
 import com.tidedl.core.image.NativeImageExtractorTest
 import com.tidedl.core.naming.NamingTemplateTest
 import com.tidedl.core.preview.PreviewModelTest
+import com.tidedl.core.queue.BackupMigrationTest
 import com.tidedl.core.queue.BackupRestoreGateTest
 import com.tidedl.core.queue.RoomSchemaTest
 import com.tidedl.core.queue.StateMappingTest
@@ -30,6 +31,7 @@ fun main() {
         TaskIdMapTest.runAll(),
         RoomSchemaTest.runAll(),
         BackupRestoreGateTest.runAll(),
+        BackupMigrationTest.runAll(),
         EngineArgsTest.runAll(),
         KernelUpdaterTest.runAll(),
         CookieStoreTest.runAll(),

@@ -60,6 +60,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -100,6 +101,7 @@ import com.junkfood.seal.util.Format
 import com.junkfood.seal.util.MERGE_MULTI_AUDIO_STREAM
 import com.junkfood.seal.util.PreferenceUtil.getBoolean
 import com.junkfood.seal.tidedl.TideDlBridge
+import com.junkfood.seal.tidedl.TideDlSchedulerAdapter
 import com.junkfood.seal.util.PreferenceUtil.getString
 import com.junkfood.seal.util.PreferenceUtil.updateString
 import com.junkfood.seal.util.SUBTITLE
@@ -112,6 +114,7 @@ import com.junkfood.seal.util.toHttpsUrl
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 
 private const val TAG = "FormatPage"
@@ -131,6 +134,7 @@ fun FormatPage(
     videoInfo: VideoInfo,
     downloader: DownloaderV2 = koinInject(),
     tideDlBridge: TideDlBridge = koinInject(),
+    schedulerAdapter: TideDlSchedulerAdapter? = koinInject(),
     onNavigateBack: () -> Unit = {},
 ) {
     if (videoInfo.formats.isNullOrEmpty()) return
@@ -138,6 +142,7 @@ fun FormatPage(
     val mergeAudioStream = MERGE_MULTI_AUDIO_STREAM.getBoolean()
     val subtitleLanguageRegex = SUBTITLE_LANGUAGE.getString()
     val downloadSubtitle = SUBTITLE.getBoolean()
+    val scope = rememberCoroutineScope()
     val initialSelectedSubtitles =
         if (downloadSubtitle) {
             videoInfo
@@ -166,17 +171,40 @@ fun FormatPage(
                     .run { this - this.filterWithRegex(subtitleLanguageRegex) }
                     .toSet()
 
-            downloader.enqueue(
-                TaskFactory.createWithConfigurations(
-                    videoInfo = videoInfo,
-                    formatList = formatList,
-                    videoClips = videoClips,
-                    splitByChapter = splitByChapter,
-                    newTitle = newTitle,
-                    selectedSubtitles = selectedSubtitles,
-                    selectedAutoCaptions = selectedAutoCaptions,
-                )
+            val sealTaskWithState = TaskFactory.createWithConfigurations(
+                videoInfo = videoInfo,
+                formatList = formatList,
+                videoClips = videoClips,
+                splitByChapter = splitByChapter,
+                newTitle = newTitle,
+                selectedSubtitles = selectedSubtitles,
+                selectedAutoCaptions = selectedAutoCaptions,
             )
+            // 阶段 1：经调度器入队（Room 为事实来源）；失败时回落 V2 直连。
+            // 无 URL 时无法建 Room 任务，直接走 V2（probe 一定来自 URL，防御性）。
+            val adapter = schedulerAdapter
+            val pageUrl = videoInfo.webpageUrl ?: videoInfo.originalUrl
+            if (adapter != null && !pageUrl.isNullOrBlank()) {
+                val route = tideDlBridge.route(pageUrl)
+                val task = adapter.buildDownloadTask(
+                    route = route,
+                    extractAudio = audioOnly,
+                    selectedFormatId = formatList.joinToString("+") { it.formatId }.ifBlank { null },
+                    title = newTitle.ifBlank { videoInfo.title },
+                    author = videoInfo.uploader,
+                    thumbnailUrl = videoInfo.thumbnail,
+                    postId = videoInfo.id,
+                    hasInfo = true,
+                )
+                scope.launch {
+                    adapter.enqueuePair(task, sealTaskWithState).onFailure {
+                        Log.w(TAG, "调度器入队失败，回落 V2 直连：${videoInfo.webpageUrl}", it)
+                        downloader.enqueue(sealTaskWithState)
+                    }
+                }
+            } else {
+                downloader.enqueue(sealTaskWithState)
+            }
             // Stage-0 命名建议（仅日志/展示用）：实际下载仍用 yt-dlp -o 模板。
             // 参数对照见 DownloadDialogViewModel.downloadWithPreset（预设路径）；
             // 格式页的实际参数由 DownloadUtil.downloadVideo 组装并已记日志。

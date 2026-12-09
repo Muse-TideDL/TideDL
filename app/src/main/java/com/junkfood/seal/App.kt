@@ -14,13 +14,26 @@ import android.net.Uri
 import android.os.Build
 import android.os.IBinder
 import androidx.core.content.getSystemService
+import androidx.room.Room
 import com.google.android.material.color.DynamicColors
 import com.junkfood.seal.download.DownloaderV2
 import com.junkfood.seal.download.DownloaderV2Impl
 import com.junkfood.seal.tidedl.AndroidKeyStoreCryptoProvider
 import com.junkfood.seal.tidedl.SharedPrefsCookieStore
+import com.junkfood.seal.tidedl.SharedPrefsRestoreModeStore
 import com.junkfood.seal.tidedl.TideDlBridge
 import com.junkfood.seal.tidedl.TideDlCookieFiles
+import com.junkfood.seal.tidedl.TideDlSchedulerAdapter
+import com.junkfood.seal.tidedl.TideDlStage1
+import com.junkfood.seal.tidedl.TideDlStage1Startup
+import com.junkfood.seal.tidedl.db.RoomTaskIdMap
+import com.junkfood.seal.tidedl.db.RoomTaskStore
+import com.junkfood.seal.tidedl.db.TideDlDatabase
+import com.tidedl.core.queue.BackupRestoreGate
+import com.tidedl.core.queue.InMemoryQueueScheduler
+import com.tidedl.core.queue.QueueScheduler
+import com.tidedl.core.queue.TaskIdMap
+import com.tidedl.core.queue.TaskStore
 import com.junkfood.seal.ui.page.download.HomePageViewModel
 import com.junkfood.seal.ui.page.downloadv2.configure.DownloadDialogViewModel
 import com.junkfood.seal.ui.page.settings.directory.Directory
@@ -71,10 +84,12 @@ class App : Application() {
             androidContext(this@App)
             modules(
                 module {
-                    single<DownloaderV2> { DownloaderV2Impl(androidContext()) }
+                    single<DownloaderV2> {
+                        val gate = get<BackupRestoreGate>()
+                        DownloaderV2Impl(androidContext()) { gate.shouldRestoreFromBackup() }
+                    }
                     // TideDL stage-0：Cookie vault（Keystore 加密 + SharedPreferences
-                    // 存密文）、参数生成器、桥接层。QueueScheduler / TaskStore
-                    // 不注册（阶段 0 禁令，见 M1_INTEGRATION.md §2）。
+                    // 存密文）、参数生成器、桥接层。
                     single<CookieVault> {
                         CookieVault(
                             store = SharedPrefsCookieStore(androidContext()),
@@ -84,7 +99,37 @@ class App : Application() {
                     single { YtDlpEngine() }
                     single { TideDlCookieFiles(androidContext(), get()) }
                     single { TideDlBridge(androidContext(), get(), get()) }
-                    viewModel { DownloadDialogViewModel(downloader = get(), tideDlBridge = get()) }
+                    // TideDL stage-1：Room 落地（M1_INTEGRATION.md §3 准入条件 1、3、4）。
+                    // 独立 TideDlDatabase v1，不并入上游 AppDatabase v5；状态变更只写
+                    // Room，V2 的 taskStateMap 降级为执行期镜像（TideDlSchedulerAdapter）。
+                    single {
+                        Room.databaseBuilder(
+                            androidContext(),
+                            TideDlDatabase::class.java,
+                            "tidedl_database",
+                        ).build()
+                    }
+                    single { get<TideDlDatabase>().taskDao() }
+                    single { get<TideDlDatabase>().legacyIdDao() }
+                    single<TaskStore> { RoomTaskStore(get()) }
+                    single<TaskIdMap> { RoomTaskIdMap(get()) }
+                    single<BackupRestoreGate.RestoreModeStore> {
+                        SharedPrefsRestoreModeStore(androidContext())
+                    }
+                    single { BackupRestoreGate.load(get()) }
+                    single<QueueScheduler> { InMemoryQueueScheduler(store = get()) }
+                    single {
+                        TideDlSchedulerAdapter(
+                            context = androidContext(),
+                            scheduler = get(),
+                            taskStore = get(),
+                            idMap = get(),
+                            taskDao = get(),
+                            downloader = get(),
+                            gate = get(),
+                        )
+                    }
+                    viewModel { DownloadDialogViewModel(downloader = get(), tideDlBridge = get(), schedulerAdapter = get()) }
                     viewModel { HomePageViewModel() }
                     viewModel { CookiesViewModel(cookieVault = get(), tideDlBridge = get()) }
                     viewModel { VideoListViewModel() }
@@ -94,6 +139,22 @@ class App : Application() {
         // DownloadUtil 是 object（Koin 外），把 vault 租借器交过去；未设置时
         // leaseCookieFile 返回 null（无 Cookie 模式），不回落明文。
         DownloadUtil.tideDlCookieFiles = GlobalContext.get().get()
+
+        // TideDL stage-1 启动：一次性 MMKV 迁移 + 接管 + 断点恢复。
+        // 必须在 Koin 之后、IO 线程上跑；DownloaderV2 的 init 在等
+        // TideDlBootstrap 就绪信号，启动失败也 markReady（兜底 LEGACY_RESTORE）。
+        TideDlStage1.ioScope.launch {
+            val koin = GlobalContext.get()
+            val adapter = koin.get<TideDlSchedulerAdapter>()
+            adapter.start()
+            TideDlStage1Startup.run(
+                context = this@App,
+                store = koin.get(),
+                idMap = koin.get(),
+                gate = koin.get(),
+                adapter = adapter,
+            )
+        }
 
         context = applicationContext
         packageInfo =

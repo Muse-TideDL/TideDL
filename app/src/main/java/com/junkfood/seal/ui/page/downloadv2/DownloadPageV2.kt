@@ -98,6 +98,7 @@ import com.junkfood.seal.download.Task.DownloadState.FetchingInfo
 import com.junkfood.seal.download.Task.DownloadState.Idle
 import com.junkfood.seal.download.Task.DownloadState.ReadyWithInfo
 import com.junkfood.seal.download.Task.DownloadState.Running
+import com.junkfood.seal.tidedl.TideDlSchedulerAdapter
 import com.junkfood.seal.ui.common.HapticFeedback.slightHapticFeedback
 import com.junkfood.seal.ui.common.LocalDarkTheme
 import com.junkfood.seal.ui.common.LocalFixedColorRoles
@@ -199,6 +200,7 @@ fun DownloadPageV2(
     onMenuOpen: (() -> Unit) = {},
     dialogViewModel: DownloadDialogViewModel,
     downloader: DownloaderV2 = koinInject(),
+    schedulerAdapter: TideDlSchedulerAdapter? = koinInject(),
 ) {
     val view = LocalView.current
     val context = LocalContext.current
@@ -217,9 +219,36 @@ fun DownloadPageV2(
     ) { task, action ->
         view.slightHapticFeedback()
         when (action) {
-            UiAction.Cancel -> downloader.cancel(task)
-            UiAction.Delete -> downloader.remove(task)
-            UiAction.Resume -> downloader.restart(task)
+            // 阶段 1：取消/删除/恢复先走调度器（Room 为事实来源，进度保留在
+            // Room）；适配器不可用或未映射时回落 V2 直连。
+            UiAction.Cancel -> {
+                val adapter = schedulerAdapter
+                if (adapter != null) {
+                    scope.launch {
+                        if (!adapter.cancelSealTask(task)) downloader.cancel(task)
+                    }
+                } else {
+                    downloader.cancel(task)
+                }
+            }
+            UiAction.Delete -> {
+                val adapter = schedulerAdapter
+                if (adapter != null) {
+                    scope.launch {
+                        if (!adapter.removeSealTask(task)) downloader.remove(task)
+                    }
+                } else {
+                    downloader.remove(task)
+                }
+            }
+            UiAction.Resume -> {
+                val adapter = schedulerAdapter
+                if (adapter != null) {
+                    scope.launch { adapter.resumeSealTask(task) }
+                } else {
+                    downloader.restart(task)
+                }
+            }
             is UiAction.CopyErrorReport -> {
                 clipboardManager.setText(
                     AnnotatedString(getErrorReport(action.throwable, task.url))

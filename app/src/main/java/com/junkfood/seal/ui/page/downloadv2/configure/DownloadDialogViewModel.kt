@@ -8,6 +8,7 @@ import com.junkfood.seal.database.objects.CommandTemplate
 import com.junkfood.seal.download.DownloaderV2
 import com.junkfood.seal.download.Task
 import com.junkfood.seal.tidedl.TideDlBridge
+import com.junkfood.seal.tidedl.TideDlSchedulerAdapter
 import com.junkfood.seal.util.DownloadUtil
 import com.junkfood.seal.util.PlaylistResult
 import com.junkfood.seal.util.VideoInfo
@@ -28,6 +29,7 @@ private const val TAG = "DownloadDialogViewModel"
 class DownloadDialogViewModel(
     private val downloader: DownloaderV2,
     private val tideDlBridge: TideDlBridge,
+    private val schedulerAdapter: TideDlSchedulerAdapter? = null,
 ) : ViewModel() {
 
     sealed interface SelectionState {
@@ -262,24 +264,58 @@ class DownloadDialogViewModel(
         // 命名建议同样只记日志（展示用）；实际下载仍用 yt-dlp -o 模板。
         // 执行、状态、进度、取消、落库仍全部走 Seal 的 DownloaderV2。
         val selection = mSelectionStateFlow.value as? SelectionState.FormatSelection
-        urlList.forEach { url ->
-            val route = tideDlBridge.route(url)
-            runCatching {
-                tideDlBridge.checkEnqueueArgs(
-                    sourceUrl = route.normalizedUrl,
-                    kind = route.kind,
-                    preferences = preferences,
-                    outputDir = App.videoDownloadDir,
-                    outputTemplate = DownloadUtil.BASENAME,
-                )
-            }.onFailure { Log.w(TAG, "TideDL 参数对照失败：$url", it) }
-            selection?.info?.let { info ->
-                Log.d(
-                    TAG,
-                    "建议保存为：${tideDlBridge.suggestedOutputPath(info, preferences.extractAudio)}",
-                )
+        viewModelScope.launch(Dispatchers.IO) {
+            urlList.forEach { url ->
+                val route = tideDlBridge.route(url)
+                runCatching {
+                    tideDlBridge.checkEnqueueArgs(
+                        sourceUrl = route.normalizedUrl,
+                        kind = route.kind,
+                        preferences = preferences,
+                        outputDir = App.videoDownloadDir,
+                        outputTemplate = DownloadUtil.BASENAME,
+                    )
+                }.onFailure { Log.w(TAG, "TideDL 参数对照失败：$url", it) }
+                selection?.info?.let { info ->
+                    Log.d(
+                        TAG,
+                        "建议保存为：${tideDlBridge.suggestedOutputPath(info, preferences.extractAudio)}",
+                    )
+                }
+                // 阶段 1：经调度器入队（Room 为事实来源，去重命中返回既有任务）；
+                // 适配器不可用/失败时回落 V2 直连，不阻塞下载。
+                val adapter = schedulerAdapter
+                if (adapter != null) {
+                    val task = adapter.buildDownloadTask(
+                        route = route,
+                        extractAudio = preferences.extractAudio,
+                        selectedFormatId = preferences.formatIdString.ifBlank { null },
+                        title = selection?.info?.title,
+                        author = selection?.info?.author,
+                        thumbnailUrl = selection?.info?.thumbnail,
+                        postId = selection?.info?.id,
+                        hasInfo = selection?.info != null,
+                    )
+                    val sealTask = Task(url = url, preferences = preferences)
+                    val sealState = com.junkfood.seal.download.Task.State(
+                        com.junkfood.seal.download.Task.DownloadState.Idle,
+                        null,
+                        com.junkfood.seal.download.Task.ViewState(
+                            url = url,
+                            title = selection?.info?.title ?: url,
+                        ),
+                    )
+                    adapter.enqueuePair(
+                        task,
+                        com.junkfood.seal.download.TaskFactory.TaskWithState(sealTask, sealState),
+                    ).onFailure {
+                        Log.w(TAG, "调度器入队失败，回落 V2 直连：$url", it)
+                        downloader.enqueue(sealTask)
+                    }
+                } else {
+                    downloader.enqueue(Task(url = url, preferences = preferences))
+                }
             }
-            downloader.enqueue(Task(url = url, preferences = preferences))
         }
         hideDialog()
     }

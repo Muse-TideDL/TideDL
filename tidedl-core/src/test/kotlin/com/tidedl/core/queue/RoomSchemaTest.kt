@@ -23,10 +23,10 @@ object RoomSchemaTest {
         "downloadedBytes", "totalBytes", "mediaItemCount", "mediaItemIds",
         "retryCount", "maxRetries", "tempFilePath", "outputPath",
         "errorMessage", "errorCode", "groupId", "parentTaskId",
-        "cookieProfileId", "createdAtMillis", "updatedAtMillis",
+        "cookieProfileId", "hasInfo", "playlistIndex", "createdAtMillis", "updatedAtMillis",
     )
 
-    /** 每个字段期望的 SQLite 类型（枚举/字符串 → TEXT，Float → REAL，其余整数 → INTEGER）。 */
+    /** 每个字段期望的 SQLite 类型（枚举/字符串 → TEXT，Float → REAL，布尔/整数 → INTEGER）。 */
     private val expectedTypes: Map<String, String> = mapOf(
         "id" to "TEXT", "sourceUrl" to "TEXT", "normalizedUrl" to "TEXT",
         "engine" to "TEXT", "type" to "TEXT", "siteId" to "TEXT",
@@ -37,7 +37,8 @@ object RoomSchemaTest {
         "mediaItemIds" to "TEXT", "retryCount" to "INTEGER", "maxRetries" to "INTEGER",
         "tempFilePath" to "TEXT", "outputPath" to "TEXT", "errorMessage" to "TEXT",
         "errorCode" to "TEXT", "groupId" to "TEXT", "parentTaskId" to "TEXT",
-        "cookieProfileId" to "TEXT", "createdAtMillis" to "INTEGER",
+        "cookieProfileId" to "TEXT", "hasInfo" to "INTEGER", "playlistIndex" to "INTEGER",
+        "createdAtMillis" to "INTEGER",
         "updatedAtMillis" to "INTEGER",
     )
 
@@ -106,11 +107,17 @@ object RoomSchemaTest {
         h.check("deleteTerminal 含 COMPLETED", dao.deleteTerminalSql.contains("'COMPLETED'"))
         h.check("deleteTerminal 含 CANCELLED", dao.deleteTerminalSql.contains("'CANCELLED'"))
         h.check("deleteTerminal 不碰非终态 QUEUED", !dao.deleteTerminalSql.contains("QUEUED"))
-        h.check("legacy upsert 是 INSERT OR REPLACE", dao.legacyUpsertSql.startsWith("INSERT OR REPLACE INTO legacy_id_map"))
+        h.check("legacy upsert 是普通 INSERT（ABORT，不用 REPLACE）", dao.legacyUpsertSql.startsWith("INSERT INTO legacy_id_map") && !dao.legacyUpsertSql.contains("OR REPLACE"))
         h.check("legacy 按 seal_id 查 task_id", dao.legacyGetTaskIdSql.contains("WHERE seal_id = :sealId"))
         h.check("legacy 按 task_id 查 seal_id", dao.legacyGetSealIdSql.contains("WHERE task_id = :taskId"))
         h.check("legacy 按 seal_id 删", dao.legacyDeleteBySealIdSql.contains("WHERE seal_id = :sealId"))
         h.check("legacy 按 task_id 删", dao.legacyDeleteByTaskIdSql.contains("WHERE task_id = :taskId"))
+        h.check("入队去重预查：同 URL + 同引擎 + 非终态", dao.findNonTerminalByUrlSql.contains("normalizedUrl = :normalizedUrl") && dao.findNonTerminalByUrlSql.contains("engine = :engine") && dao.findNonTerminalByUrlSql.contains("NOT IN ('COMPLETED', 'CANCELLED')"))
+        h.check("入队去重预查不按 selectedFormatId 查（NULL 语义）", !dao.findNonTerminalByUrlSql.contains("selectedFormatId"))
+        h.check("回滚守卫计数：非终态任务数", dao.countNonTerminalSql.contains("COUNT(*)") && dao.countNonTerminalSql.contains("NOT IN ('COMPLETED', 'CANCELLED')"))
+        h.check("hasInfo 列不可空（默认 0）", tasks.column("hasInfo")?.nullable == false)
+        h.check("playlistIndex 列可空（仅 PLAYLIST 任务有值）", tasks.column("playlistIndex")?.nullable == true)
+        h.check("upsert SQL 含 playlistIndex 列", dao.upsertSql.contains("playlistIndex"))
 
         // ---- 迁移方案 ----
         h.check("迁移方案：v1 无迁移", RoomSchema.migrationPlan.contains("v1 全新库，无迁移"))

@@ -80,6 +80,18 @@ data class DownloadTask(
     val parentTaskId: String? = null,
     /** Cookie 档案 ID（按站点隔离的登录态）；无登录内容为 null。 */
     val cookieProfileId: String? = null,
+    /**
+     * 是否已有探查信息（ReadyWithInfo 的“已有信息”标记，M1_INTEGRATION §4 缺口 2）。
+     * 仅当任务从 ReadyWithInfo 恢复/迁移而来时为 true；适配器据此决定是直接
+     * 下载还是重跑一次 fetchInfo。标记丢失的后果只是多一次探查，不是错误。
+     */
+    val hasInfo: Boolean = false,
+    /**
+     * 播放列表条目在原列表中的索引（`Task.TypeInfo.Playlist` 的 index）。
+     * 仅 PLAYLIST 类型任务有值；恢复/重启时据此重建 Seal Task，否则
+     * 播放列表子任务在进程被杀后无法正确恢复（只能重下整个列表或首项）。
+     */
+    val playlistIndex: Int? = null,
     val createdAtMillis: Long = System.currentTimeMillis(),
     val updatedAtMillis: Long = System.currentTimeMillis(),
 ) {

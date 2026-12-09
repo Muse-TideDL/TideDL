@@ -72,6 +72,7 @@ import com.junkfood.seal.util.DownloadType.Audio
 import com.junkfood.seal.util.DownloadType.Video
 import com.junkfood.seal.util.DownloadUtil
 import com.junkfood.seal.util.PlaylistResult
+import com.junkfood.seal.tidedl.TideDlSchedulerAdapter
 import com.junkfood.seal.util.PreferenceUtil.updateBoolean
 import com.junkfood.seal.util.PreferenceUtil.updateInt
 import com.junkfood.seal.util.USE_CUSTOM_AUDIO_PRESET
@@ -85,6 +86,7 @@ import org.koin.compose.koinInject
 fun PlaylistSelectionPage(
     state: SelectionState.PlaylistSelection,
     downloader: DownloaderV2 = koinInject(),
+    schedulerAdapter: TideDlSchedulerAdapter? = koinInject(),
     onDismissRequest: () -> Unit = {},
 ) {
     var preferences by remember {
@@ -150,9 +152,41 @@ fun PlaylistSelectionPage(
                 onDismissRequest = onDismissConfigurationSheet,
                 onDownload = {
                     val preferences = preferences.copy(extractAudio = it == Audio)
-                    taskList
-                        .map { it.copy(task = it.task.copy(preferences = preferences)) }
-                        .forEach(downloader::enqueue)
+                    val updatedList =
+                        taskList.map { it.copy(task = it.task.copy(preferences = preferences)) }
+                    // 阶段 1：经调度器入队（Room 为事实来源，播放列表索引进 Room
+                    // 以便恢复）；失败时回落 V2 直连。
+                    val adapter = schedulerAdapter
+                    if (adapter != null) {
+                        scope.launch {
+                            for (withState in updatedList) {
+                                val sealTask = withState.task
+                                val playlistIndex =
+                                    (sealTask.type as? com.junkfood.seal.download.Task.TypeInfo.Playlist)?.index
+                                val task = com.tidedl.core.queue.DownloadTask(
+                                    sourceUrl = sealTask.url,
+                                    normalizedUrl = sealTask.url,
+                                    engine = com.tidedl.core.engine.EngineId.YTDLP,
+                                    type = com.tidedl.core.router.MediaKind.PLAYLIST,
+                                    groupId = sealTask.url,
+                                    playlistIndex = playlistIndex,
+                                    selectedFormatId = sealTask.preferences.formatIdString.ifBlank { null },
+                                    title = withState.state.viewState.title.ifBlank { null },
+                                    hasInfo = withState.state.videoInfo != null,
+                                )
+                                adapter.enqueuePair(task, withState).onFailure { e ->
+                                    android.util.Log.w(
+                                        "PlaylistSelectionPage",
+                                        "调度器入队失败，回落 V2 直连：${sealTask.url}",
+                                        e,
+                                    )
+                                    downloader.enqueue(withState)
+                                }
+                            }
+                        }
+                    } else {
+                        updatedList.forEach(downloader::enqueue)
+                    }
                     onDismissConfigurationSheet()
                     onBack()
                 },

@@ -1,0 +1,471 @@
+package com.junkfood.seal.tidedl
+
+import android.content.Context
+import android.util.Log
+import androidx.compose.runtime.snapshotFlow
+import com.junkfood.seal.download.Task
+import com.junkfood.seal.download.DownloaderV2
+import com.junkfood.seal.download.TaskFactory
+import com.junkfood.seal.util.DownloadPreferences
+import com.tidedl.core.engine.EngineId
+import com.tidedl.core.queue.BackupRestoreGate
+import com.tidedl.core.queue.DownloadTask
+import com.tidedl.core.queue.ErrorCode
+import com.tidedl.core.queue.QueueScheduler
+import com.tidedl.core.queue.RecoveryReport
+import com.tidedl.core.queue.SealDownloadState
+import com.tidedl.core.queue.SealReadContext
+import com.tidedl.core.queue.SealStateMapping
+import com.tidedl.core.queue.TaskIdMap
+import com.tidedl.core.queue.TaskStatus
+import com.tidedl.core.queue.TaskStore
+import com.junkfood.seal.tidedl.db.toDownloadTask
+import com.tidedl.core.router.MediaKind
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * 阶段 1 调度器适配器（M1_INTEGRATION.md §3 准入条件 1、3、4）。
+ *
+ * 责任边界（R1 渐进集成）：
+ * - Room 是任务状态唯一事实来源：[QueueScheduler]（内存调度器，持久化
+ *   到 [TaskStore]）拥有入队/暂停/恢复/取消/重试语义；
+ * - 执行仍委托给 [DownloaderV2]：适配器只做“泵”（takeNext→注册 id
+ *   映射→enqueue 到 V2）与状态同步（V2 的 taskStateMap→Room）。
+ * - V2 的 taskStateMap 降级为执行期镜像：调度器任务以 Room 为准，
+ *   V2 镜像只用于同步执行进度；自定义命令任务不在映射中，同步时跳过。
+ * - `insertInfo` 由 `DownloadUtil.onFinishDownloading` 写，适配器绝不重复调用。
+ *
+ * 约定：
+ * - pair 路径（UI 入队）的执行引擎恒为 YTDLP（经 V2 委托）；
+ *   NATIVE_IMAGE 子任务在图片下载器落地前不入队，泵会跳过非 YTDLP 任务。
+ * - 所有公开方法均为 suspend（内部 Room 同步调用），调用方须在协程里
+ *   用（ViewModel 的 viewModelScope、rememberCoroutineScope、IO 作用域）。
+ * - 泵用 [Mutex] 串行化，避免两个调用方同时 takeNext 导致并发超限。
+ */
+class TideDlSchedulerAdapter(
+    private val context: Context,
+    private val scheduler: QueueScheduler,
+    private val taskStore: TaskStore,
+    private val idMap: TaskIdMap,
+    private val taskDao: com.junkfood.seal.tidedl.db.TaskDao,
+    private val downloader: DownloaderV2,
+    private val gate: BackupRestoreGate,
+) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val pumpMutex = Mutex()
+    private val pendingSealTasks = ConcurrentHashMap<String, TaskFactory.TaskWithState>()
+
+    companion object {
+        const val TAG = "TideDlSchedulerAdapter"
+    }
+
+    /** 启动：注册调度器监听（状态变更时泵）与 V2 状态同步收集。 */
+    fun start() {
+        scheduler.addListener(object : QueueScheduler.QueueListener {
+            override fun onTaskStateChanged(task: DownloadTask) {
+                scope.launch { pump() }
+            }
+        })
+        scope.launch {
+            snapshotFlow { downloader.getTaskStateMap().toMap() }
+                .collectLatest { map ->
+                    for ((sealTask, state) in map) {
+                        runCatching { syncSealState(sealTask, state) }
+                            .onFailure { Log.w(TAG, "同步 V2 状态失败：${sealTask.id}", it) }
+                    }
+                }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 入队（UI → 调度器 → 泵 → V2）
+    // ------------------------------------------------------------------
+
+    /**
+     * UI 入队：`DownloadTask` + 刚创建的 Seal `TaskWithState` 一起进。
+     * 流程：应用层去重 → Room upsert（REPLACE）→ 挂起 Seal Task → 泵。
+     * 去重命中时返回已存在的任务（不重复下载、不重复入队）。
+     */
+    suspend fun enqueuePair(
+        task: DownloadTask,
+        sealTaskWithState: TaskFactory.TaskWithState,
+    ): Result<DownloadTask> {
+        val existing = findNonTerminal(task.normalizedUrl, task.engine)
+        if (existing != null) {
+            Log.i(TAG, "去重命中：${task.normalizedUrl} 已有任务 ${existing.id}（${existing.status}），跳过入队")
+            return Result.success(existing)
+        }
+        val enqueueResult = scheduler.enqueue(task)
+        if (enqueueResult.isFailure) {
+            return Result.failure(enqueueResult.exceptionOrNull()!!)
+        }
+        val stored = enqueueResult.getOrNull()!!
+        pendingSealTasks[stored.id] = sealTaskWithState
+        pump()
+        return Result.success(stored)
+    }
+
+    /** 应用层去重预查（RoomSchema 缺口的兜底：NULL formatId / 无 outputDir 维度）。 */
+    private fun findNonTerminal(normalizedUrl: String, engine: EngineId): DownloadTask? {
+        return taskDao.findNonTerminalByUrl(normalizedUrl, engine.name)
+            .firstOrNull()?.toDownloadTask()
+    }
+
+    /**
+     * 泵：按 maxConcurrent（3）把 QUEUED 任务交给 V2。
+     * - 先 peek 队首：非 YTDLP 任务不 take（避免 takeNext 已转为
+     *   DOWNLOADING 后无法合法回 QUEUED）；目前只有 YTDLP 会进队。
+     * - 取出后：挂起的 Seal Task 优先（刚入队的）；否则按 Room 任务重建
+     *   Seal Task（恢复/重启路径；仅支持 VIDEO/AUDIO，PLAYLIST 用
+     *   playlistIndex 重建，见 [buildSealTask]）。
+     * - 注册 id 映射（失败则任务置 FAILED，不进 V2）→ enqueue 到 V2。
+     */
+    suspend fun pump() {
+        pumpMutex.withLock {
+            while (true) {
+                val head = taskStore.getByStatus(TaskStatus.QUEUED)
+                    .minByOrNull { it.createdAtMillis } ?: break
+                if (head.engine != EngineId.YTDLP) {
+                    Log.w(TAG, "泵跳过非 YTDLP 任务 ${head.id}（${head.engine}，尚无执行器）")
+                    break
+                }
+                val next = scheduler.takeNext() ?: break
+                val pending = pendingSealTasks.remove(next.id)
+                val sealWithState = pending ?: runCatching { buildSealTask(next) }.getOrElse {
+                    Log.w(TAG, "重建 Seal Task 失败：${next.id}", it)
+                    scheduler.onTaskFinished(next.id, null, ErrorCode.UNKNOWN.name, it.message ?: "重建任务失败")
+                    continue
+                }
+                val registerResult = idMap.register(next.id, sealWithState.task.id)
+                if (registerResult.isFailure) {
+                    Log.w(TAG, "注册 id 映射失败：${next.id} ↔ ${sealWithState.task.id}，任务置 FAILED", registerResult.exceptionOrNull())
+                    scheduler.onTaskFinished(next.id, null, ErrorCode.UNKNOWN.name, "id 映射注册失败：${registerResult.exceptionOrNull()?.message}")
+                    continue
+                }
+                runCatching {
+                    downloader.enqueue(sealWithState.task, sealWithState.state)
+                }.onFailure {
+                    Log.w(TAG, "enqueue 到 V2 失败：${next.id}", it)
+                    scheduler.onTaskFinished(next.id, null, ErrorCode.UNKNOWN.name, it.message ?: "入队执行失败")
+                }
+            }
+        }
+    }
+
+    /** 按 Room 任务重建 Seal Task（恢复/重启路径）。 */
+    private fun buildSealTask(task: DownloadTask): TaskFactory.TaskWithState {
+        val preferences = DownloadPreferences.createFromPreferences().copy(
+            formatIdString = task.selectedFormatId ?: "",
+            extractAudio = task.type == MediaKind.AUDIO,
+        )
+        val type = when (task.type) {
+            MediaKind.PLAYLIST -> Task.TypeInfo.Playlist(task.playlistIndex ?: 0)
+            else -> Task.TypeInfo.URL
+        }
+        val sealTask = Task(
+            url = task.normalizedUrl,
+            preferences = preferences,
+            type = type,
+        )
+        // hasInfo=true 只表示“曾经拿到过信息”，VideoInfo 本身不持久化，
+        // 故重建后仍需重新 fetchInfo（Idle），标记丢失的后果仅是多跑一次解析。
+        val state = Task.State(
+            Task.DownloadState.Idle,
+            null,
+            Task.ViewState(url = task.normalizedUrl, title = task.title ?: task.normalizedUrl),
+        )
+        return TaskFactory.TaskWithState(sealTask, state)
+    }
+
+    // ------------------------------------------------------------------
+    // 暂停 / 恢复 / 取消 / 重试 / 删除（Room 先行，V2 随后）
+    // ------------------------------------------------------------------
+
+    /** 暂停：Room 先 PAUSED（进度保留），再停 V2 执行。 */
+    suspend fun pauseTask(taskId: String): Result<DownloadTask> {
+        val result = scheduler.pause(taskId)
+        if (result.isFailure) return result
+        idMap.lookupSealId(taskId)?.let { sealId ->
+            runCatching { downloader.cancel(sealId) }
+                .onFailure { Log.w(TAG, "暂停时停 V2 失败：$taskId", it) }
+        }
+        return result
+    }
+
+    /** 恢复：Room PAUSED→QUEUED，再泵（重建 Seal Task 交给 V2）。 */
+    suspend fun resumeTask(taskId: String): Result<DownloadTask> {
+        val result = scheduler.resume(taskId)
+        if (result.isFailure) return result
+        pump()
+        return result
+    }
+
+    /** 取消：Room 先 CANCELLED（进度保留），再停 V2 执行、清进程。 */
+    suspend fun cancelTask(taskId: String): Result<DownloadTask> {
+        val result = scheduler.cancel(taskId)
+        if (result.isFailure) return result
+        pendingSealTasks.remove(taskId)
+        idMap.lookupSealId(taskId)?.let { sealId ->
+            runCatching { downloader.cancel(sealId) }
+                .onFailure { Log.w(TAG, "取消时停 V2 失败：$taskId", it) }
+        }
+        return result
+    }
+
+    /** 重试：Room FAILED→QUEUED（retryCount+1），再泵。 */
+    suspend fun retryTask(taskId: String): Result<DownloadTask> {
+        val result = scheduler.retry(taskId)
+        if (result.isFailure) return result
+        pump()
+        return result
+    }
+
+    /**
+     * 删除：先从 V2 移除执行，再删 Room 任务与 id 映射。
+     * 返回 Room 是否删掉了该任务。
+     */
+    suspend fun removeTask(taskId: String): Boolean {
+        pendingSealTasks.remove(taskId)
+        idMap.lookupSealId(taskId)?.let { sealId ->
+            val sealTask = downloader.getTaskStateMap().keys.firstOrNull { it.id == sealId }
+            if (sealTask != null) {
+                runCatching { downloader.remove(sealTask) }
+                    .onFailure { Log.w(TAG, "删除时从 V2 移除失败：$taskId", it) }
+            }
+            idMap.removeBySealId(sealId)
+        }
+        return taskStore.deleteById(taskId)
+    }
+
+    // ------------------------------------------------------------------
+    // Seal Task 视角的入口（下载页、通知）
+    // ------------------------------------------------------------------
+
+    /** 下载页取消：先查映射走调度器取消；查不到则直接停 V2（兜底）。 */
+    suspend fun cancelSealTask(sealTask: Task): Boolean {
+        val taskId = idMap.lookupTaskId(sealTask.id)
+        return if (taskId != null) {
+            cancelTask(taskId).isSuccess
+        } else {
+            runCatching { downloader.cancel(sealTask) }.getOrDefault(false)
+        }
+    }
+
+    /** 下载页恢复：先查映射走调度器恢复；查不到则 V2 restart（兜底）。 */
+    suspend fun resumeSealTask(sealTask: Task) {
+        val taskId = idMap.lookupTaskId(sealTask.id)
+        if (taskId != null) {
+            resumeTask(taskId)
+        } else {
+            runCatching { downloader.restart(sealTask) }
+                .onFailure { Log.w(TAG, "V2 restart 失败：${sealTask.id}", it) }
+        }
+    }
+
+    /** 下载页删除：先查映射走调度器删除；查不到则 V2 remove（兜底）。 */
+    suspend fun removeSealTask(sealTask: Task): Boolean {
+        val taskId = idMap.lookupTaskId(sealTask.id)
+        return if (taskId != null) {
+            removeTask(taskId)
+        } else {
+            runCatching { downloader.remove(sealTask) }.getOrDefault(false)
+        }
+    }
+
+    /**
+     * 通知栏取消（按 sealId）：查映射走调度器取消；查不到则 V2 cancel（兜底）。
+     * 通知的 fallback（destroyProcessById + legacy onProcessCanceled）仍在
+     * [com.junkfood.seal.receiver.NotificationActionReceiver] 里，适配器返回
+     * false 时继续走那条路。
+     */
+    suspend fun cancelBySealId(sealId: String): Boolean {
+        val taskId = idMap.lookupTaskId(sealId)
+        return if (taskId != null) {
+            cancelTask(taskId).isSuccess
+        } else {
+            runCatching { downloader.cancel(sealId) }.getOrDefault(false)
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 断点恢复（启动时）
+    // ------------------------------------------------------------------
+
+    /**
+     * 杀进程后重启：DOWNLOADING→QUEUED（.part 保留，续传可用），
+     * PAUSED/FAILED 保持；随后泵自动续跑恢复的任务。
+     */
+    suspend fun recoverAfterRestart(): RecoveryReport {
+        val report = scheduler.recoverAfterRestart(taskStore.getRecoverable())
+        Log.i(
+            TAG,
+            "断点恢复：重新入队 ${report.requeuedIds.size}，保持暂停 ${report.keptPausedIds.size}，保持失败 ${report.keptFailedIds.size}",
+        )
+        pump()
+        return report
+    }
+
+    // ------------------------------------------------------------------
+    // V2 → Room 状态同步（执行期镜像 → 事实来源）
+    // ------------------------------------------------------------------
+
+    /**
+     * 把 V2 的一个任务状态同步到 Room。
+     * - 未映射的任务（自定义命令、阶段 1 之前入队的）跳过；
+     * - Idle / ReadyWithInfo 是执行前的瞬态，Room 已是 DOWNLOADING，
+     *   忽略，避免“刚启动的任务被错误标记为失败”；
+     * - FetchingInfo / Running：只更新进度（V2 不给字节数，沿用 Room
+     *   已有值；progress 为 -1f（未定）时跳过）；
+     * - Completed：按 filePath 完成（filePath 为 null 时用 Room 已有
+     *   outputPath 或空串，状态仍是完成）；
+     * - Error：按错误失败；Canceled：按 pausedMarker 决定是 PAUSED
+     *   还是 CANCELLED；终态操作均幂等（Room 已终态时返回 null，忽略）。
+     */
+    fun syncSealState(sealTask: Task, state: Task.State) {
+        val taskId = idMap.lookupTaskId(sealTask.id) ?: return
+        val roomTask = taskStore.getById(taskId) ?: return
+        val mirror = toMirror(state.downloadState) ?: return
+        val context = SealReadContext(
+            pausedMarker = roomTask.status == TaskStatus.PAUSED,
+            hasInfo = roomTask.hasInfo,
+        )
+        when (mirror) {
+            is SealDownloadState.Idle, is SealDownloadState.ReadyWithInfo -> {
+                // 瞬态：Room 已是 DOWNLOADING，忽略。
+            }
+            is SealDownloadState.FetchingInfo, is SealDownloadState.Running -> {
+                if (mirror is SealDownloadState.Running && mirror.progress < 0f) return
+                val progress = (mirror as? SealDownloadState.Running)?.progress
+                    ?: roomTask.progress
+                scheduler.onProgress(
+                    taskId,
+                    downloadedBytes = roomTask.downloadedBytes,
+                    totalBytes = null,
+                    progress = progress,
+                )
+            }
+            is SealDownloadState.Completed -> {
+                val outputPath = mirror.filePath ?: roomTask.outputPath ?: ""
+                scheduler.onTaskFinished(taskId, outputPath, null, null)
+            }
+            is SealDownloadState.Error -> {
+                scheduler.onTaskFinished(
+                    taskId,
+                    null,
+                    ErrorCode.UNKNOWN.name,
+                    mirror.throwable.message ?: "下载失败",
+                )
+            }
+            is SealDownloadState.Canceled -> {
+                val applied = SealStateMapping.applySealState(roomTask.status, mirror, context)
+                if (applied.isSuccess) {
+                    when (applied.getOrNull()) {
+                        TaskStatus.CANCELLED -> scheduler.cancel(taskId)
+                        TaskStatus.PAUSED -> Unit // 已是 PAUSED，无操作
+                        else -> Unit
+                    }
+                } else {
+                    Log.w(TAG, "Canceled 同步被拒（${roomTask.status}）：${applied.exceptionOrNull()?.message}")
+                }
+            }
+        }
+    }
+
+    /** Seal `DownloadState` → core `SealDownloadState`（纯映射）。 */
+    private fun toMirror(state: Task.DownloadState): SealDownloadState? = when (state) {
+        is Task.DownloadState.Idle -> SealDownloadState.Idle
+        is Task.DownloadState.FetchingInfo -> SealDownloadState.FetchingInfo(state.taskId)
+        is Task.DownloadState.ReadyWithInfo -> SealDownloadState.ReadyWithInfo
+        is Task.DownloadState.Running -> SealDownloadState.Running(
+            taskId = state.taskId,
+            progress = state.progress,
+            progressText = state.progressText,
+        )
+        is Task.DownloadState.Canceled -> SealDownloadState.Canceled(
+            action = state.action,
+            progress = state.progress,
+        )
+        is Task.DownloadState.Error -> SealDownloadState.Error(
+            action = state.action,
+            throwable = state.throwable,
+        )
+        is Task.DownloadState.Completed -> SealDownloadState.Completed(state.filePath)
+    }
+
+    // ------------------------------------------------------------------
+    // 回退开关（M1_INTEGRATION.md §9：关掉即回 stage-0）
+    // ------------------------------------------------------------------
+
+    /**
+     * 请求回滚到 stage-0（V2 直连 + MMKV 备份）。
+     * 守卫在 [BackupRestoreGate]：Room 里还有未完成任务时拒绝（不丢任务），
+     * 调用方应先让用户完成/取消这些任务。成功后清掉迁移标记，下次接管
+     * 会重新迁移 MMKV 备份（幂等）。
+     */
+    suspend fun requestRollback(): Result<Unit> {
+        val count = taskDao.countNonTerminal()
+        val result = gate.rollbackToStage0(count)
+        if (result.isFailure) return result
+        context.getSharedPreferences(
+            SharedPrefsRestoreModeStore.PREFS_NAME,
+            Context.MODE_PRIVATE,
+        ).edit().putBoolean(SharedPrefsRestoreModeStore.KEY_MMKV_MIGRATED, false).apply()
+        return Result.success(Unit)
+    }
+
+    /**
+     * 回滚后重新接管：供设置页开关“开”时调用。接管失败时返回 failure，
+     * 保持 LEGACY_RESTORE。
+     */
+    suspend fun requestTakeover(): Result<Unit> {
+        return gate.takeoverByScheduler()
+    }
+
+    // ------------------------------------------------------------------
+    // 构建辅助：UI 入队时从路由结果建 DownloadTask
+    // ------------------------------------------------------------------
+
+    /**
+     * 从路由结果建 [DownloadTask]（UI 入队用）。执行引擎恒为 YTDLP
+     *（经 V2 委托）；`hasInfo` 标记调用方传入的 videoInfo 是否存在。
+     */
+    fun buildDownloadTask(
+        route: com.tidedl.core.router.RouteResult,
+        extractAudio: Boolean,
+        selectedFormatId: String?,
+        title: String?,
+        author: String?,
+        thumbnailUrl: String?,
+        postId: String?,
+        hasInfo: Boolean,
+    ): DownloadTask {
+        val kind = when {
+            route.kind == MediaKind.PLAYLIST -> MediaKind.PLAYLIST
+            extractAudio -> MediaKind.AUDIO
+            else -> route.kind
+        }
+        return DownloadTask(
+            sourceUrl = route.inputUrl,
+            normalizedUrl = route.normalizedUrl,
+            engine = EngineId.YTDLP,
+            type = kind,
+            siteId = route.site?.id,
+            title = title,
+            author = author,
+            thumbnailUrl = thumbnailUrl,
+            postId = postId ?: route.postId,
+            selectedFormatId = selectedFormatId?.ifBlank { null },
+            hasInfo = hasInfo,
+        )
+    }
+
+    /** 调度器是否处于接管状态（供设置页开关显示）。 */
+    fun isSchedulerOwned(): Boolean = gate.schedulerOwnsRestore
+}

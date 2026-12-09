@@ -118,7 +118,7 @@ object RoomSchema {
      * download_tasks 表规约。Room 落地：DownloadTask 加
      * `@Entity(tableName = "download_tasks", indices = […])`，[id] 加 `@PrimaryKey`。
      *
-     * 字段→列映射（共 29 列，与 DownloadTask.kt 的 29 个构造参数一一对应，
+     * 字段→列映射（共 31 列，与 DownloadTask.kt 的 31 个构造参数一一对应，
      * 顺序与数据类声明顺序一致；核对见 RoomSchemaTest）：
      * - 枚举存 TEXT 存枚举名：[engine]（EngineId：YTDLP / GALLERYDL / NATIVE_IMAGE）、
      *   [type]（MediaKind：VIDEO / AUDIO / GALLERY / MIXED_POST / PLAYLIST）、
@@ -129,6 +129,7 @@ object RoomSchema {
      *   精度损失在进度显示上可接受（0.0~1.0）。
      * - 时间/字节数存 INTEGER（LONG）：[downloadedBytes]、[totalBytes]、
      *   [createdAtMillis]、[updatedAtMillis]。
+     * - 布尔存 INTEGER（0/1）：[hasInfo]（ReadyWithInfo 的“已有信息”标记）。
      * - [mediaItemIds] 是 `List<String>`，SQLite 没有数组列，走 TypeConverter
      *   存 JSON 字符串（TEXT），见 [MediaItemIdsConverter]。
      * - `cookieProfileId` 只存档案 ID（TEXT），不存 Cookie 内容；Cookie 另库。
@@ -164,6 +165,8 @@ object RoomSchema {
             ColumnSpec("groupId", "TEXT", nullable = true, fieldName = "groupId", notes = "混合帖子拆分的组 ID；非子任务为 null。建索引（按组查）。"),
             ColumnSpec("parentTaskId", "TEXT", nullable = true, fieldName = "parentTaskId", notes = "子任务指回父任务的 id；非子任务为 null。建索引（查子任务）。"),
             ColumnSpec("cookieProfileId", "TEXT", nullable = true, fieldName = "cookieProfileId", notes = "Cookie 档案 ID（按站点隔离）；无登录内容为 null。建索引（按档案查任务）。只存 ID，不存 Cookie 内容；Cookie 另库。"),
+            ColumnSpec("hasInfo", "INTEGER", nullable = false, defaultValue = "0", fieldName = "hasInfo", notes = "是否有探查信息（ReadyWithInfo 的“已有信息”标记，M1_INTEGRATION §4 缺口 2）：1 = 已探查可直接下载，0 = 须重跑 fetchInfo。仅迁移/恢复 ReadyWithInfo 任务时置 1。"),
+            ColumnSpec("playlistIndex", "INTEGER", nullable = true, fieldName = "playlistIndex", notes = "播放列表条目在原列表中的索引（Task.TypeInfo.Playlist 的 index）；仅 PLAYLIST 任务有值。恢复/重启时据此重建 Seal Task。"),
             ColumnSpec("createdAtMillis", "INTEGER", nullable = false, fieldName = "createdAtMillis", notes = "创建时间毫秒；getAll 按它倒序。"),
             ColumnSpec("updatedAtMillis", "INTEGER", nullable = false, fieldName = "updatedAtMillis", notes = "最后更新毫秒；每次 upsert 由调用方刷新。"),
         ),
@@ -215,9 +218,12 @@ object RoomSchema {
      * - 本表就是条件 3 要求的“DownloadTask.id ↔ Seal Task.id 双向映射表”；
      *   两套 id 在语法上天然不重叠（Seal id 以 URL 开头，新 id 以 `task_` 开头），
      *   映射表是唯一的事实来源，不得靠前缀猜测对应关系。
-     * - `TaskIdMap` 接口本身今天在 tidedl-core 里还不存在（条件 3 的接口与
-     *   Room 实现待建）；本规约先把表与 DAO SQL 定死，接口落地时直接按
-     *   [TideDlDaoSpec] 的 legacy_id_map 方法实现，Room 实现替换内存实现。
+     * - `TaskIdMap` 接口在 tidedl-core 的 `TaskIdMap.kt`（71 项测试已覆盖）；
+     *   Room 实现按 [TideDlDaoSpec] 的 legacy_id_map 方法实现，替换内存实现。
+     *   注意：`legacyUpsertSql` 是**普通 INSERT（冲突策略 ABORT）**，不是
+     *   `INSERT OR REPLACE`——REPLACE 会在冲突时静默覆盖已有绑定，违反
+     *   `TaskIdMap`“冲突拒绝覆盖”的语义；Room 实现须捕获约束异常转
+     *   `Result.failure`（见 TaskIdMap.kt 文件头）。
      * - 用途：取消路径（UI 按 DownloadTask.id 取消 → 查表得 Seal Task.id →
      *   `DownloaderV2.cancel` → `destroyProcessById`）；旧任务迁移
      *   （MMKV TASK_LIST 的旧 Seal id 写入本表，新 task_… id 写入 download_tasks）。
@@ -402,6 +408,14 @@ object RoomSchema {
         val getRecoverableSql: String
         val deleteByIdSql: String
         val deleteTerminalSql: String
+        /**
+         * 入队去重预查（M1_INTEGRATION §5，应用层兜底）：同归一化 URL + 同引擎
+         * 的非终态任务。命中即返回既有任务、不新建；不得加 selectedFormatId
+         * 条件（NULL 时 `= NULL` 恒为假），不得用 outputPath 冒充目标目录。
+         */
+        val findNonTerminalByUrlSql: String
+        /** 回滚守卫计数：Room 里未完成任务数（非 COMPLETED / CANCELLED）。 */
+        val countNonTerminalSql: String
 
         // -- legacy_id_map：TaskIdMap（条件 3，接口待建）的增删查 --
         val legacyUpsertSql: String
@@ -419,12 +433,12 @@ object RoomSchema {
                 "thumbnailUrl, postId, selectedFormatId, qualityLabel, status, progress, " +
                 "downloadedBytes, totalBytes, mediaItemCount, mediaItemIds, retryCount, " +
                 "maxRetries, tempFilePath, outputPath, errorMessage, errorCode, groupId, " +
-                "parentTaskId, cookieProfileId, createdAtMillis, updatedAtMillis) " +
+                "parentTaskId, cookieProfileId, hasInfo, playlistIndex, createdAtMillis, updatedAtMillis) " +
                 "VALUES (:id, :sourceUrl, :normalizedUrl, :engine, :type, :siteId, :title, " +
                 ":author, :thumbnailUrl, :postId, :selectedFormatId, :qualityLabel, :status, " +
                 ":progress, :downloadedBytes, :totalBytes, :mediaItemCount, :mediaItemIds, " +
                 ":retryCount, :maxRetries, :tempFilePath, :outputPath, :errorMessage, " +
-                ":errorCode, :groupId, :parentTaskId, :cookieProfileId, :createdAtMillis, " +
+                ":errorCode, :groupId, :parentTaskId, :cookieProfileId, :hasInfo, :playlistIndex, :createdAtMillis, " +
                 ":updatedAtMillis)"
         override val upsertAllSql: String = upsertSql // Room 落地：同一 @Insert 方法接 List<DownloadTask>
         override val getByIdSql: String =
@@ -441,8 +455,17 @@ object RoomSchema {
             "DELETE FROM download_tasks WHERE id = :id"
         override val deleteTerminalSql: String =
             "DELETE FROM download_tasks WHERE status IN ('COMPLETED', 'CANCELLED')"
+        override val findNonTerminalByUrlSql: String =
+            "SELECT * FROM download_tasks WHERE normalizedUrl = :normalizedUrl AND engine = :engine " +
+                "AND status NOT IN ('COMPLETED', 'CANCELLED') ORDER BY createdAtMillis DESC"
+        override val countNonTerminalSql: String =
+            "SELECT COUNT(*) FROM download_tasks WHERE status NOT IN ('COMPLETED', 'CANCELLED')"
         override val legacyUpsertSql: String =
-            "INSERT OR REPLACE INTO legacy_id_map (seal_id, task_id) VALUES (:sealId, :taskId)"
+            // 注意：这里是普通 INSERT（冲突策略 ABORT），不是 INSERT OR REPLACE——
+            // REPLACE 会在冲突时静默覆盖已有绑定，违反 TaskIdMap“冲突拒绝覆盖”
+            // 的语义（见 TaskIdMap.kt 文件头与本文件 legacy_id_map 一节）。
+            // Room 实现捕获 SQLiteConstraintException 转 Result.failure。
+            "INSERT INTO legacy_id_map (seal_id, task_id) VALUES (:sealId, :taskId)"
         override val legacyGetTaskIdSql: String =
             "SELECT task_id FROM legacy_id_map WHERE seal_id = :sealId"
         override val legacyGetSealIdSql: String =

@@ -93,7 +93,11 @@ internal object FakeDownloaderV2 : DownloaderV2 {
  *     - States for ViewModels
  */
 @OptIn(FlowPreview::class)
-class DownloaderV2Impl(private val appContext: Context) : DownloaderV2, KoinComponent {
+class DownloaderV2Impl(
+    private val appContext: Context,
+    /** 阶段 1：是否允许从 MMKV 备份恢复任务。接管后为 false（恢复只走 Room）。 */
+    private val shouldRestoreFromBackup: () -> Boolean = { true },
+) : DownloaderV2, KoinComponent {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val taskStateMap = mutableStateMapOf<Task, Task.State>()
     private val snapshotFlow = snapshotFlow { taskStateMap.toMap() }
@@ -108,8 +112,14 @@ class DownloaderV2Impl(private val appContext: Context) : DownloaderV2, KoinComp
         }
 
         scope.launch(Dispatchers.IO) {
-            // don't write before we read
-            enqueueFromBackup()
+            // 阶段 1 排序：先等 TideDlBootstrap 就绪（MMKV 一次性迁移 + 接管
+            // 已完成），再决定是否从 MMKV 恢复。接管后 V2 启动为空，恢复只走
+            // Room；接管失败/回滚时仍走 MMKV 恢复兜底。避免启动时两边同时
+            // 恢复导致任务重复。
+            com.junkfood.seal.tidedl.TideDlBootstrap.awaitReady()
+            if (shouldRestoreFromBackup()) {
+                enqueueFromBackup()
+            }
 
             snapshotFlow
                 .map { it.filter { it.value.downloadState !is Completed } }
