@@ -2,15 +2,26 @@
 // No Android, Room, WorkManager or coroutine dependency here on purpose:
 // those are integration points owned by the Seal-based Android shell.
 // See README.md for the integration steps.
+//
+// !!! IN-REPO COPY !!!
+// This file is the in-repo variant of ~/workspace/tidedl/tidedl-core/
+// build.gradle.kts (the standalone source of truth). It differs in two
+// places and must NOT be overwritten by rsync (exclude build.gradle.kts
+// when syncing):
+// - kotlin("jvm") WITHOUT a version: the root build already puts the
+//   Kotlin plugin (2.0.20, via the version catalog) on the classpath, so
+//   a versioned request fails with "already on the classpath with an
+//   unknown version" (cloud run 48316383839).
+// - jvmToolchain(21): Seal requires toolchain 21, not 17.
 plugins {
-    kotlin("jvm") version "2.0.21"
+    kotlin("jvm")
 }
 
 group = "com.tidedl"
 version = "0.1.0"
 
 kotlin {
-    jvmToolchain(17)
+    jvmToolchain(21)
 }
 
 sourceSets {
