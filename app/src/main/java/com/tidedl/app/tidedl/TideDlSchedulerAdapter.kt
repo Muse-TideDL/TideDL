@@ -96,7 +96,7 @@ class TideDlSchedulerAdapter(
         withContext(Dispatchers.IO) { block() }
 
     /** 未预期异常 → Result.failure（调用方的 .onFailure 回落才能生效）。 */
-    private inline fun <T> resultOrFailure(block: suspend () -> Result<T>): Result<T> {
+    private suspend fun <T> resultOrFailure(block: suspend () -> Result<T>): Result<T> {
         return try {
             block()
         } catch (e: CancellationException) {
