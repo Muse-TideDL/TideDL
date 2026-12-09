@@ -291,7 +291,7 @@ class DownloadDialogViewModel(
                         extractAudio = preferences.extractAudio,
                         selectedFormatId = preferences.formatIdString.ifBlank { null },
                         title = selection?.info?.title,
-                        author = selection?.info?.author,
+                        author = selection?.info?.uploader,
                         thumbnailUrl = selection?.info?.thumbnail,
                         postId = selection?.info?.id,
                         hasInfo = selection?.info != null,

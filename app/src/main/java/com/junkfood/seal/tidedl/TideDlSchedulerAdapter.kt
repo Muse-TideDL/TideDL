@@ -6,16 +6,18 @@ import androidx.compose.runtime.snapshotFlow
 import com.junkfood.seal.download.Task
 import com.junkfood.seal.download.DownloaderV2
 import com.junkfood.seal.download.TaskFactory
-import com.junkfood.seal.util.DownloadPreferences
+import com.junkfood.seal.util.DownloadUtil.DownloadPreferences
 import com.tidedl.core.engine.EngineId
+import com.tidedl.core.engine.ErrorCode
 import com.tidedl.core.queue.BackupRestoreGate
 import com.tidedl.core.queue.DownloadTask
-import com.tidedl.core.queue.ErrorCode
+import com.tidedl.core.queue.QueueListener
 import com.tidedl.core.queue.QueueScheduler
 import com.tidedl.core.queue.RecoveryReport
 import com.tidedl.core.queue.SealDownloadState
 import com.tidedl.core.queue.SealReadContext
-import com.tidedl.core.queue.SealStateMapping
+import com.tidedl.core.queue.SealRestartableAction
+import com.tidedl.core.queue.StateMapping
 import com.tidedl.core.queue.TaskIdMap
 import com.tidedl.core.queue.TaskStatus
 import com.tidedl.core.queue.TaskStore
@@ -68,7 +70,7 @@ class TideDlSchedulerAdapter(
 
     /** 启动：注册调度器监听（状态变更时泵）与 V2 状态同步收集。 */
     fun start() {
-        scheduler.addListener(object : QueueScheduler.QueueListener {
+        scheduler.addListener(object : QueueListener {
             override fun onTaskStateChanged(task: DownloadTask) {
                 scope.launch { pump() }
             }
@@ -138,9 +140,11 @@ class TideDlSchedulerAdapter(
                 }
                 val next = scheduler.takeNext() ?: break
                 val pending = pendingSealTasks.remove(next.id)
-                val sealWithState = pending ?: runCatching { buildSealTask(next) }.getOrElse {
-                    Log.w(TAG, "重建 Seal Task 失败：${next.id}", it)
-                    scheduler.onTaskFinished(next.id, null, ErrorCode.UNKNOWN.name, it.message ?: "重建任务失败")
+                val sealWithState = pending ?: try {
+                    buildSealTask(next)
+                } catch (e: Exception) {
+                    Log.w(TAG, "重建 Seal Task 失败：${next.id}", e)
+                    scheduler.onTaskFinished(next.id, null, ErrorCode.UNKNOWN.name, e.message ?: "重建任务失败")
                     continue
                 }
                 val registerResult = idMap.register(next.id, sealWithState.task.id)
@@ -356,15 +360,17 @@ class TideDlSchedulerAdapter(
                 scheduler.onTaskFinished(taskId, outputPath, null, null)
             }
             is SealDownloadState.Error -> {
+                // Error 只有 action，无 throwable（原文在序列化里已丢）：
+                // 用通用文案，不伪造错误原文。
                 scheduler.onTaskFinished(
                     taskId,
                     null,
                     ErrorCode.UNKNOWN.name,
-                    mirror.throwable.message ?: "下载失败",
+                    "下载失败",
                 )
             }
             is SealDownloadState.Canceled -> {
-                val applied = SealStateMapping.applySealState(roomTask.status, mirror, context)
+                val applied = StateMapping.applySealState(roomTask.status, mirror, context)
                 if (applied.isSuccess) {
                     when (applied.getOrNull()) {
                         TaskStatus.CANCELLED -> scheduler.cancel(taskId)
@@ -384,19 +390,25 @@ class TideDlSchedulerAdapter(
         is Task.DownloadState.FetchingInfo -> SealDownloadState.FetchingInfo(state.taskId)
         is Task.DownloadState.ReadyWithInfo -> SealDownloadState.ReadyWithInfo
         is Task.DownloadState.Running -> SealDownloadState.Running(
-            taskId = state.taskId,
+            sealTaskId = state.taskId,
             progress = state.progress,
             progressText = state.progressText,
         )
         is Task.DownloadState.Canceled -> SealDownloadState.Canceled(
-            action = state.action,
+            action = toRestartableAction(state.action),
             progress = state.progress,
         )
         is Task.DownloadState.Error -> SealDownloadState.Error(
-            action = state.action,
-            throwable = state.throwable,
+            action = toRestartableAction(state.action),
         )
         is Task.DownloadState.Completed -> SealDownloadState.Completed(state.filePath)
+    }
+
+    private fun toRestartableAction(action: Task.RestartableAction): SealRestartableAction =
+        when (action) {
+            Task.RestartableAction.FetchInfo -> SealRestartableAction.FetchInfo
+            Task.RestartableAction.Download -> SealRestartableAction.Download
+        }
     }
 
     // ------------------------------------------------------------------
@@ -452,6 +464,7 @@ class TideDlSchedulerAdapter(
             else -> route.kind
         }
         return DownloadTask(
+            id = DownloadTask.generateId(),
             sourceUrl = route.inputUrl,
             normalizedUrl = route.normalizedUrl,
             engine = EngineId.YTDLP,

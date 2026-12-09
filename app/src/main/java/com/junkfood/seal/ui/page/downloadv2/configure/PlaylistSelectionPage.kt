@@ -164,6 +164,7 @@ fun PlaylistSelectionPage(
                                 val playlistIndex =
                                     (sealTask.type as? com.junkfood.seal.download.Task.TypeInfo.Playlist)?.index
                                 val task = com.tidedl.core.queue.DownloadTask(
+                                    id = com.tidedl.core.queue.DownloadTask.generateId(),
                                     sourceUrl = sealTask.url,
                                     normalizedUrl = sealTask.url,
                                     engine = com.tidedl.core.engine.EngineId.YTDLP,

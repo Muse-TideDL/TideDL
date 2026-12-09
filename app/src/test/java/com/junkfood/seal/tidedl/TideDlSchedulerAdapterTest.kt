@@ -46,6 +46,7 @@ class TideDlSchedulerAdapterTest {
         url: String = "https://www.youtube.com/watch?v=abc",
         normalizedUrl: String = url,
     ) = DownloadTask(
+        id = DownloadTask.generateId(),
         sourceUrl = url,
         normalizedUrl = normalizedUrl,
         engine = EngineId.YTDLP,

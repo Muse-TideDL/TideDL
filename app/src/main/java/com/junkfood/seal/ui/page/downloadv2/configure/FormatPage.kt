@@ -189,7 +189,7 @@ fun FormatPage(
                 val task = adapter.buildDownloadTask(
                     route = route,
                     extractAudio = audioOnly,
-                    selectedFormatId = formatList.joinToString("+") { it.formatId }.ifBlank { null },
+                    selectedFormatId = formatList.joinToString("+") { it.formatId.orEmpty() }.takeIf { it.isNotBlank() },
                     title = newTitle.ifBlank { videoInfo.title },
                     author = videoInfo.uploader,
                     thumbnailUrl = videoInfo.thumbnail,

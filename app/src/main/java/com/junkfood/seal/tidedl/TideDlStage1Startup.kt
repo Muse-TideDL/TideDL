@@ -4,18 +4,19 @@ import android.content.Context
 import android.content.SharedPreferences
 import com.tidedl.core.queue.BackupRestoreGate
 import com.tidedl.core.queue.RestoreMode
+import com.tidedl.core.queue.RestoreModeStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
 /**
- * [BackupRestoreGate.RestoreModeStore] 的 SharedPreferences 实现。
+ * [RestoreModeStore] 的 SharedPreferences 实现。
  *
  * 约定：首次运行（无键）返回 [RestoreMode.LEGACY_RESTORE]，与
  * [BackupRestoreGate] 的默认值一致；接管后写 [RestoreMode.SCHEDULER_OWNS_RESTORE]。
  */
-class SharedPrefsRestoreModeStore(context: Context) : BackupRestoreGate.RestoreModeStore {
+class SharedPrefsRestoreModeStore(context: Context) : RestoreModeStore {
     private val prefs: SharedPreferences =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 

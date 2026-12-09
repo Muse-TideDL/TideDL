@@ -32,6 +32,7 @@ import com.junkfood.seal.tidedl.db.TideDlDatabase
 import com.tidedl.core.queue.BackupRestoreGate
 import com.tidedl.core.queue.InMemoryQueueScheduler
 import com.tidedl.core.queue.QueueScheduler
+import com.tidedl.core.queue.RestoreModeStore
 import com.tidedl.core.queue.TaskIdMap
 import com.tidedl.core.queue.TaskStore
 import com.junkfood.seal.ui.page.download.HomePageViewModel
@@ -113,7 +114,7 @@ class App : Application() {
                     single { get<TideDlDatabase>().legacyIdDao() }
                     single<TaskStore> { RoomTaskStore(get()) }
                     single<TaskIdMap> { RoomTaskIdMap(get()) }
-                    single<BackupRestoreGate.RestoreModeStore> {
+                    single<RestoreModeStore> {
                         SharedPrefsRestoreModeStore(androidContext())
                     }
                     single { BackupRestoreGate.load(get()) }
