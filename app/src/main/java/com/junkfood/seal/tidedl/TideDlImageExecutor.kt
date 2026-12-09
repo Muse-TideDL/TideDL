@@ -92,7 +92,9 @@ class TideDlImageExecutor(
 
     override fun rebuildRequests(task: DownloadTask): List<ImageDownloadRequest>? {
         // 直链图片：不需要 yt-dlp，直接由链接本身重建。
-        if (task.siteId == null) {
+        // 注：siteId 是跨模块的公开属性，编译器不做智能转换，先存局部变量。
+        val siteId = task.siteId
+        if (siteId == null) {
             val item = NativeImageExtractor.directImageItem(task.normalizedUrl)
                 ?: return null
             return NativeImageExtractor.buildDownloadRequests(
@@ -108,15 +110,16 @@ class TideDlImageExecutor(
             Log.w(TAG, "图片任务重建失败：取 dump 失败 ${task.id}")
             return null
         }
-        val extraction = NativeImageExtractor.extractFromYtDlpJson(json, task.siteId)
-        if (extraction.failure != null) {
-            Log.w(TAG, "图片任务重建失败：提取失败 ${task.id} ${extraction.failure.message}")
+        val extraction = NativeImageExtractor.extractFromYtDlpJson(json, siteId)
+        val failure = extraction.failure
+        if (failure != null) {
+            Log.w(TAG, "图片任务重建失败：提取失败 ${task.id} ${failure.message}")
             return null
         }
         val requests = NativeImageExtractor.buildDownloadRequests(
             extraction.images,
             task.postId,
-            task.siteId,
+            siteId,
         )
         return if (task.mediaItemIds.isEmpty()) {
             requests
