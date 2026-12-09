@@ -116,7 +116,13 @@ class DownloaderV2Impl(
             // 已完成），再决定是否从 MMKV 恢复。接管后 V2 启动为空，恢复只走
             // Room；接管失败/回滚时仍走 MMKV 恢复兜底。避免启动时两边同时
             // 恢复导致任务重复。
-            com.tidedl.app.tidedl.TideDlBootstrap.awaitReady()
+            // 2026-12-10 修复：awaitReady() 带 15s 超时——启动信号丢了也不
+            // 能把下载永久卡死；超时后按当前恢复模式继续（未接管时
+            // shouldRestoreFromBackup() 为 true，走 MMKV 恢复兜底）。
+            val ready = com.tidedl.app.tidedl.TideDlBootstrap.awaitReady()
+            if (!ready) {
+                Log.w(TAG, "等 TideDL 启动就绪信号超时（15s），按当前恢复模式继续，不阻塞下载")
+            }
             if (shouldRestoreFromBackup()) {
                 enqueueFromBackup()
             }

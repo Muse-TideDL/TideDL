@@ -33,6 +33,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -51,8 +52,15 @@ import java.util.concurrent.ConcurrentHashMap
  * - pair 路径（UI 入队）的执行引擎恒为 YTDLP（经 V2 委托）；
  *   图片子任务经 [enqueueImageTask] 入队，泵走 OkHttp 图片执行器
  *   （见 [runImageTask]），状态/进度/取消同样写 Room。
- * - 所有公开方法均为 suspend（内部 Room 同步调用），调用方须在协程里
- *   用（ViewModel 的 viewModelScope、rememberCoroutineScope、IO 作用域）。
+ * - 线程约定（2026-12-10 真机问题修复）：所有公开 suspend 方法内部
+ *   都切到 Dispatchers.IO 再碰 Room——Room DAO 全是同步方法，且数
+ *   据库没有 allowMainThreadQueries，主线程调 Room 会直接抛
+ *   IllegalStateException。之前调用方（格式页/播放列表页/下载页）
+ *   用 rememberCoroutineScope（= Main）调 enqueuePair/cancelTask 等，
+ *   异常从 enqueuePair 里原样抛出（不是 Result.failure），UI 的
+ *   .onFailure 回落根本跑不到，协程无声死掉、下载永远不开始。修复后
+ *   调用方在哪个线程调都安全；入队类方法还把未预期异常转为
+ *   Result.failure，调用方回落 V2 直连才有机会生效。
  * - 泵用 [Mutex] 串行化，避免两个调用方同时 takeNext 导致并发超限。
  */
 class TideDlSchedulerAdapter(
@@ -76,6 +84,27 @@ class TideDlSchedulerAdapter(
 
     companion object {
         const val TAG = "TideDlSchedulerAdapter"
+    }
+
+    /**
+     * 所有公开 suspend 方法的 Room/同步调用都经这里切到 IO：
+     * 调用方可能在 Main（Compose rememberCoroutineScope），而 Room
+     * 同步 DAO 在主线程直接抛 IllegalStateException。
+     * 注意：取消异常不吞（CancellationException 原样抛出）。
+     */
+    private suspend fun <T> onIo(block: suspend () -> T): T =
+        withContext(Dispatchers.IO) { block() }
+
+    /** 未预期异常 → Result.failure（调用方的 .onFailure 回落才能生效）。 */
+    private inline fun <T> resultOrFailure(block: suspend () -> Result<T>): Result<T> {
+        return try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "调度器操作失败（已转为 Result.failure）", e)
+            Result.failure(e)
+        }
     }
 
     /** 启动：注册调度器监听（状态变更时泵）与 V2 状态同步收集。 */
@@ -112,46 +141,50 @@ class TideDlSchedulerAdapter(
     suspend fun enqueuePair(
         task: DownloadTask,
         sealTaskWithState: TaskFactory.TaskWithState,
-    ): Result<DownloadTask> {
-        val existing = findNonTerminal(task.normalizedUrl, task.engine)
-        if (existing != null) {
-            Log.i(TAG, "去重命中：${task.normalizedUrl} 已有任务 ${existing.id}（${existing.status}），跳过入队")
-            return Result.success(existing)
+    ): Result<DownloadTask> = onIo {
+        resultOrFailure {
+            val existing = findNonTerminal(task.normalizedUrl, task.engine)
+            if (existing != null) {
+                Log.i(TAG, "去重命中：${task.normalizedUrl} 已有任务 ${existing.id}（${existing.status}），跳过入队")
+                return@resultOrFailure Result.success(existing)
+            }
+            val enqueueResult = scheduler.enqueue(task)
+            if (enqueueResult.isFailure) {
+                return@resultOrFailure Result.failure(enqueueResult.exceptionOrNull()!!)
+            }
+            val stored = enqueueResult.getOrNull()!!
+            pendingSealTasks[stored.id] = sealTaskWithState
+            pump()
+            Result.success(stored)
         }
-        val enqueueResult = scheduler.enqueue(task)
-        if (enqueueResult.isFailure) {
-            return Result.failure(enqueueResult.exceptionOrNull()!!)
-        }
-        val stored = enqueueResult.getOrNull()!!
-        pendingSealTasks[stored.id] = sealTaskWithState
-        pump()
-        return Result.success(stored)
     }
 
     /** 图片子任务入队：去重 → Room upsert → 登记请求列表 → 泵。 */
     suspend fun enqueueImageTask(
         task: DownloadTask,
         requests: List<ImageDownloadRequest>,
-    ): Result<DownloadTask> {
-        if (task.engine != EngineId.NATIVE_IMAGE) {
-            return Result.failure(IllegalArgumentException("enqueueImageTask 只接受 NATIVE_IMAGE 任务"))
+    ): Result<DownloadTask> = onIo {
+        resultOrFailure {
+            if (task.engine != EngineId.NATIVE_IMAGE) {
+                return@resultOrFailure Result.failure(IllegalArgumentException("enqueueImageTask 只接受 NATIVE_IMAGE 任务"))
+            }
+            if (imageRunner == null) {
+                return@resultOrFailure Result.failure(IllegalStateException("图片执行器未配置"))
+            }
+            val existing = findNonTerminal(task.normalizedUrl, task.engine)
+            if (existing != null) {
+                Log.i(TAG, "图片去重命中：${task.normalizedUrl} 已有任务 ${existing.id}（${existing.status}），跳过入队")
+                return@resultOrFailure Result.success(existing)
+            }
+            val enqueueResult = scheduler.enqueue(task)
+            if (enqueueResult.isFailure) {
+                return@resultOrFailure Result.failure(enqueueResult.exceptionOrNull()!!)
+            }
+            val stored = enqueueResult.getOrNull()!!
+            pendingImageRequests[stored.id] = requests
+            pump()
+            Result.success(stored)
         }
-        if (imageRunner == null) {
-            return Result.failure(IllegalStateException("图片执行器未配置"))
-        }
-        val existing = findNonTerminal(task.normalizedUrl, task.engine)
-        if (existing != null) {
-            Log.i(TAG, "图片去重命中：${task.normalizedUrl} 已有任务 ${existing.id}（${existing.status}），跳过入队")
-            return Result.success(existing)
-        }
-        val enqueueResult = scheduler.enqueue(task)
-        if (enqueueResult.isFailure) {
-            return Result.failure(enqueueResult.exceptionOrNull()!!)
-        }
-        val stored = enqueueResult.getOrNull()!!
-        pendingImageRequests[stored.id] = requests
-        pump()
-        return Result.success(stored)
     }
 
     /** 应用层去重预查（RoomSchema 缺口的兜底：NULL formatId / 无 outputDir 维度）。 */
@@ -169,7 +202,7 @@ class TideDlSchedulerAdapter(
      *   用 playlistIndex 重建，见 [buildSealTask]）。
      * - 注册 id 映射（失败则任务置 FAILED，不进 V2）→ enqueue 到 V2。
      */
-    suspend fun pump() {
+    suspend fun pump() = onIo {
         pumpMutex.withLock {
             while (true) {
                 val head = taskStore.getByStatus(TaskStatus.QUEUED)
@@ -318,62 +351,77 @@ class TideDlSchedulerAdapter(
     // ------------------------------------------------------------------
 
     /** 暂停：Room 先 PAUSED（进度保留），再停 V2 执行 / 图片下载。 */
-    suspend fun pauseTask(taskId: String): Result<DownloadTask> {
-        val result = scheduler.pause(taskId)
-        if (result.isFailure) return result
-        stopImageExecution(taskId)
-        idMap.lookupSealId(taskId)?.let { sealId ->
-            runCatching { downloader.cancel(sealId) }
-                .onFailure { Log.w(TAG, "暂停时停 V2 失败：$taskId", it) }
+    suspend fun pauseTask(taskId: String): Result<DownloadTask> = onIo {
+        resultOrFailure {
+            val result = scheduler.pause(taskId)
+            if (result.isFailure) return@resultOrFailure result
+            stopImageExecution(taskId)
+            idMap.lookupSealId(taskId)?.let { sealId ->
+                runCatching { downloader.cancel(sealId) }
+                    .onFailure { Log.w(TAG, "暂停时停 V2 失败：$taskId", it) }
+            }
+            result
         }
-        return result
     }
 
     /** 恢复：Room PAUSED→QUEUED，再泵（重建 Seal Task 交给 V2）。 */
-    suspend fun resumeTask(taskId: String): Result<DownloadTask> {
-        val result = scheduler.resume(taskId)
-        if (result.isFailure) return result
-        pump()
-        return result
+    suspend fun resumeTask(taskId: String): Result<DownloadTask> = onIo {
+        resultOrFailure {
+            val result = scheduler.resume(taskId)
+            if (result.isFailure) return@resultOrFailure result
+            pump()
+            result
+        }
     }
 
     /** 取消：Room 先 CANCELLED（进度保留），再停 V2 执行、清进程、停图片下载。 */
-    suspend fun cancelTask(taskId: String): Result<DownloadTask> {
-        val result = scheduler.cancel(taskId)
-        if (result.isFailure) return result
-        pendingSealTasks.remove(taskId)
-        stopImageExecution(taskId)
-        idMap.lookupSealId(taskId)?.let { sealId ->
-            runCatching { downloader.cancel(sealId) }
-                .onFailure { Log.w(TAG, "取消时停 V2 失败：$taskId", it) }
+    suspend fun cancelTask(taskId: String): Result<DownloadTask> = onIo {
+        resultOrFailure {
+            val result = scheduler.cancel(taskId)
+            if (result.isFailure) return@resultOrFailure result
+            pendingSealTasks.remove(taskId)
+            stopImageExecution(taskId)
+            idMap.lookupSealId(taskId)?.let { sealId ->
+                runCatching { downloader.cancel(sealId) }
+                    .onFailure { Log.w(TAG, "取消时停 V2 失败：$taskId", it) }
+            }
+            result
         }
-        return result
     }
 
     /** 重试：Room FAILED→QUEUED（retryCount+1），再泵。 */
-    suspend fun retryTask(taskId: String): Result<DownloadTask> {
-        val result = scheduler.retry(taskId)
-        if (result.isFailure) return result
-        pump()
-        return result
+    suspend fun retryTask(taskId: String): Result<DownloadTask> = onIo {
+        resultOrFailure {
+            val result = scheduler.retry(taskId)
+            if (result.isFailure) return@resultOrFailure result
+            pump()
+            result
+        }
     }
 
     /**
      * 删除：先从 V2 移除执行，再删 Room 任务与 id 映射。
      * 返回 Room 是否删掉了该任务。
      */
-    suspend fun removeTask(taskId: String): Boolean {
-        pendingSealTasks.remove(taskId)
-        stopImageExecution(taskId)
-        idMap.lookupSealId(taskId)?.let { sealId ->
-            val sealTask = downloader.getTaskStateMap().keys.firstOrNull { it.id == sealId }
-            if (sealTask != null) {
-                runCatching { downloader.remove(sealTask) }
-                    .onFailure { Log.w(TAG, "删除时从 V2 移除失败：$taskId", it) }
+    suspend fun removeTask(taskId: String): Boolean = onIo {
+        try {
+            pendingSealTasks.remove(taskId)
+            stopImageExecution(taskId)
+            idMap.lookupSealId(taskId)?.let { sealId ->
+                val sealTask = downloader.getTaskStateMap().keys.firstOrNull { it.id == sealId }
+                if (sealTask != null) {
+                    runCatching { downloader.remove(sealTask) }
+                        .onFailure { Log.w(TAG, "删除时从 V2 移除失败：$taskId", it) }
+                }
+                idMap.removeBySealId(sealId)
             }
-            idMap.removeBySealId(sealId)
+            taskStore.deleteById(taskId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "删除任务失败：$taskId", e)
+            false
         }
-        return taskStore.deleteById(taskId)
     }
 
     // ------------------------------------------------------------------
@@ -381,33 +429,53 @@ class TideDlSchedulerAdapter(
     // ------------------------------------------------------------------
 
     /** 下载页取消：先查映射走调度器取消；查不到则直接停 V2（兜底）。 */
-    suspend fun cancelSealTask(sealTask: Task): Boolean {
-        val taskId = idMap.lookupTaskId(sealTask.id)
-        return if (taskId != null) {
-            cancelTask(taskId).isSuccess
-        } else {
-            runCatching { downloader.cancel(sealTask) }.getOrDefault(false)
+    suspend fun cancelSealTask(sealTask: Task): Boolean = onIo {
+        try {
+            val taskId = idMap.lookupTaskId(sealTask.id)
+            if (taskId != null) {
+                cancelTask(taskId).isSuccess
+            } else {
+                runCatching { downloader.cancel(sealTask) }.getOrDefault(false)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "下载页取消失败：${sealTask.id}", e)
+            false
         }
     }
 
     /** 下载页恢复：先查映射走调度器恢复；查不到则 V2 restart（兜底）。 */
-    suspend fun resumeSealTask(sealTask: Task) {
-        val taskId = idMap.lookupTaskId(sealTask.id)
-        if (taskId != null) {
-            resumeTask(taskId)
-        } else {
-            runCatching { downloader.restart(sealTask) }
-                .onFailure { Log.w(TAG, "V2 restart 失败：${sealTask.id}", it) }
+    suspend fun resumeSealTask(sealTask: Task) = onIo {
+        try {
+            val taskId = idMap.lookupTaskId(sealTask.id)
+            if (taskId != null) {
+                resumeTask(taskId)
+            } else {
+                runCatching { downloader.restart(sealTask) }
+                    .onFailure { Log.w(TAG, "V2 restart 失败：${sealTask.id}", it) }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "下载页恢复失败：${sealTask.id}", e)
         }
     }
 
     /** 下载页删除：先查映射走调度器删除；查不到则 V2 remove（兜底）。 */
-    suspend fun removeSealTask(sealTask: Task): Boolean {
-        val taskId = idMap.lookupTaskId(sealTask.id)
-        return if (taskId != null) {
-            removeTask(taskId)
-        } else {
-            runCatching { downloader.remove(sealTask) }.getOrDefault(false)
+    suspend fun removeSealTask(sealTask: Task): Boolean = onIo {
+        try {
+            val taskId = idMap.lookupTaskId(sealTask.id)
+            if (taskId != null) {
+                removeTask(taskId)
+            } else {
+                runCatching { downloader.remove(sealTask) }.getOrDefault(false)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "下载页删除失败：${sealTask.id}", e)
+            false
         }
     }
 
@@ -417,12 +485,19 @@ class TideDlSchedulerAdapter(
      * [com.tidedl.app.receiver.NotificationActionReceiver] 里，适配器返回
      * false 时继续走那条路。
      */
-    suspend fun cancelBySealId(sealId: String): Boolean {
-        val taskId = idMap.lookupTaskId(sealId)
-        return if (taskId != null) {
-            cancelTask(taskId).isSuccess
-        } else {
-            runCatching { downloader.cancel(sealId) }.getOrDefault(false)
+    suspend fun cancelBySealId(sealId: String): Boolean = onIo {
+        try {
+            val taskId = idMap.lookupTaskId(sealId)
+            if (taskId != null) {
+                cancelTask(taskId).isSuccess
+            } else {
+                runCatching { downloader.cancel(sealId) }.getOrDefault(false)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "通知栏取消失败：$sealId", e)
+            false
         }
     }
 
@@ -434,14 +509,21 @@ class TideDlSchedulerAdapter(
      * 杀进程后重启：DOWNLOADING→QUEUED（.part 保留，续传可用），
      * PAUSED/FAILED 保持；随后泵自动续跑恢复的任务。
      */
-    suspend fun recoverAfterRestart(): RecoveryReport {
-        val report = scheduler.recoverAfterRestart(taskStore.getRecoverable())
-        Log.i(
-            TAG,
-            "断点恢复：重新入队 ${report.requeuedIds.size}，保持暂停 ${report.keptPausedIds.size}，保持失败 ${report.keptFailedIds.size}",
-        )
-        pump()
-        return report
+    suspend fun recoverAfterRestart(): RecoveryReport = onIo {
+        try {
+            val report = scheduler.recoverAfterRestart(taskStore.getRecoverable())
+            Log.i(
+                TAG,
+                "断点恢复：重新入队 ${report.requeuedIds.size}，保持暂停 ${report.keptPausedIds.size}，保持失败 ${report.keptFailedIds.size}",
+            )
+            pump()
+            report
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "断点恢复失败（本次启动不续跑旧任务）", e)
+            RecoveryReport(emptyList(), emptyList(), emptyList())
+        }
     }
 
     // ------------------------------------------------------------------
@@ -548,23 +630,27 @@ class TideDlSchedulerAdapter(
      * 调用方应先让用户完成/取消这些任务。成功后清掉迁移标记，下次接管
      * 会重新迁移 MMKV 备份（幂等）。
      */
-    suspend fun requestRollback(): Result<Unit> {
-        val count = taskDao.countNonTerminal()
-        val result = gate.rollbackToStage0(count)
-        if (result.isFailure) return result
-        context.getSharedPreferences(
-            SharedPrefsRestoreModeStore.PREFS_NAME,
-            Context.MODE_PRIVATE,
-        ).edit().putBoolean(SharedPrefsRestoreModeStore.KEY_MMKV_MIGRATED, false).apply()
-        return Result.success(Unit)
+    suspend fun requestRollback(): Result<Unit> = onIo {
+        resultOrFailure {
+            val count = taskDao.countNonTerminal()
+            val result = gate.rollbackToStage0(count)
+            if (result.isFailure) return@resultOrFailure result
+            context.getSharedPreferences(
+                SharedPrefsRestoreModeStore.PREFS_NAME,
+                Context.MODE_PRIVATE,
+            ).edit().putBoolean(SharedPrefsRestoreModeStore.KEY_MMKV_MIGRATED, false).apply()
+            Result.success(Unit)
+        }
     }
 
     /**
      * 回滚后重新接管：供设置页开关“开”时调用。接管失败时返回 failure，
      * 保持 LEGACY_RESTORE。
      */
-    suspend fun requestTakeover(): Result<Unit> {
-        return gate.takeoverByScheduler()
+    suspend fun requestTakeover(): Result<Unit> = onIo {
+        resultOrFailure {
+            gate.takeoverByScheduler()
+        }
     }
 
     // ------------------------------------------------------------------

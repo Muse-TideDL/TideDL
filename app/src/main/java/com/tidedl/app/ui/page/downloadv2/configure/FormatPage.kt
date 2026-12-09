@@ -115,12 +115,14 @@ import com.tidedl.app.util.SubtitleFormat
 import com.tidedl.app.util.VIDEO_CLIP
 import com.tidedl.app.util.VideoClip
 import com.tidedl.app.util.VideoInfo
+import com.tidedl.app.util.makeToast
 import com.tidedl.app.util.toHttpsUrl
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
 
 private const val TAG = "FormatPage"
@@ -153,6 +155,7 @@ fun FormatPage(
     val subtitleLanguageRegex = SUBTITLE_LANGUAGE.getString()
     val downloadSubtitle = SUBTITLE.getBoolean()
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     val initialSelectedSubtitles =
         if (downloadSubtitle) {
             videoInfo
@@ -223,10 +226,27 @@ fun FormatPage(
                     postId = videoInfo.id,
                     hasInfo = true,
                 )
-                scope.launch {
-                    adapter.enqueuePair(task, sealTaskWithState).onFailure {
+                // 2026-12-10 修复：必须在 IO 上调（适配器内部也会切 IO，
+                // 这里显式写明）。之前用 rememberCoroutineScope（= Main）
+                // 直接调 enqueuePair，同步 Room DAO 在主线程抛
+                // IllegalStateException，异常不是 Result.failure，
+                // .onFailure 回落跑不到、协程无声死掉、下载永远不开始。
+                scope.launch(Dispatchers.IO) {
+                    var enqueued = false
+                    adapter.enqueuePair(task, sealTaskWithState).onSuccess {
+                        enqueued = true
+                    }.onFailure {
                         Log.w(TAG, "调度器入队失败，回落 V2 直连：${videoInfo.webpageUrl}", it)
-                        downloader.enqueue(sealTaskWithState)
+                        runCatching { downloader.enqueue(sealTaskWithState) }
+                            .onSuccess { enqueued = true }
+                            .onFailure { e ->
+                                Log.e(TAG, "V2 直连入队也失败：${videoInfo.webpageUrl}", e)
+                            }
+                    }
+                    if (!enqueued) {
+                        withContext(Dispatchers.Main) {
+                            context.makeToast(R.string.tidedl_enqueue_failed)
+                        }
                     }
                     // 混合帖：视频任务入队后，再入队图片子任务（只认与本页链接匹配的拆分计划）。
                     val imageSubtask = splitPlan

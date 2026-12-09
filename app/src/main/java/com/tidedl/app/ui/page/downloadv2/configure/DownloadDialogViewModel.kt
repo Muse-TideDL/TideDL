@@ -4,6 +4,7 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.tidedl.app.App
+import com.tidedl.app.R
 import com.tidedl.app.database.objects.CommandTemplate
 import com.tidedl.app.download.DownloaderV2
 import com.tidedl.app.download.Task
@@ -12,6 +13,7 @@ import com.tidedl.app.tidedl.TideDlSchedulerAdapter
 import com.tidedl.app.util.DownloadUtil
 import com.tidedl.app.util.PlaylistResult
 import com.tidedl.app.util.VideoInfo
+import com.tidedl.app.util.makeToast
 import com.tidedl.core.engine.EngineId
 import com.tidedl.core.engine.SplitPlan
 import com.tidedl.core.preview.PreviewModel
@@ -318,6 +320,7 @@ class DownloadDialogViewModel(
                 // 阶段 1：经调度器入队（Room 为事实来源，去重命中返回既有任务）；
                 // 适配器不可用/失败时回落 V2 直连，不阻塞下载。
                 if (adapter != null) {
+                    var enqueued = false
                     val task = adapter.buildDownloadTask(
                         route = route,
                         extractAudio = preferences.extractAudio,
@@ -340,9 +343,22 @@ class DownloadDialogViewModel(
                     adapter.enqueuePair(
                         task,
                         com.tidedl.app.download.TaskFactory.TaskWithState(sealTask, sealState),
-                    ).onFailure {
+                    ).onSuccess {
+                        enqueued = true
+                    }.onFailure {
                         Log.w(TAG, "调度器入队失败，回落 V2 直连：$url", it)
-                        downloader.enqueue(sealTask)
+                        runCatching { downloader.enqueue(sealTask) }
+                            .onSuccess { enqueued = true }
+                            .onFailure { e ->
+                                Log.e(TAG, "V2 直连入队也失败：$url", e)
+                            }
+                    }
+                    // 2026-12-10 修复：两路入队都失败时给用户可见提示，
+                    // 不要静默失败（之前只记日志，用户以为点了下载没反应）。
+                    if (!enqueued) {
+                        withContext(Dispatchers.Main) {
+                            App.context.makeToast(R.string.tidedl_enqueue_failed)
+                        }
                     }
                     // 混合帖：视频任务入队后，再入队图片子任务（同一组，失败单项可单独重试）。
                     if (imageSubtask != null) {

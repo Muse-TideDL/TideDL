@@ -163,17 +163,32 @@ class App : Application() {
         // TideDL stage-1 启动：一次性 MMKV 迁移 + 接管 + 断点恢复。
         // 必须在 Koin 之后、IO 线程上跑；DownloaderV2 的 init 在等
         // TideDlBootstrap 就绪信号，启动失败也 markReady（兜底 LEGACY_RESTORE）。
+        // 2026-12-10 修复：markReady 的保证提到整个启动协程的 finally——
+        // 之前只在 TideDlStage1Startup.run() 的 finally 里，若 koin.get()
+        // 或 adapter.start() 先抛异常，run() 根本没跑到，信号永远发不出，
+        // DownloaderV2 的 init 会无限等（现 awaitReady 另有 15s 超时兜底）。
         TideDlStage1.ioScope.launch {
-            val koin = GlobalContext.get()
-            val adapter = koin.get<TideDlSchedulerAdapter>()
-            adapter.start()
-            TideDlStage1Startup.run(
-                context = this@App,
-                store = koin.get(),
-                idMap = koin.get(),
-                gate = koin.get(),
-                adapter = adapter,
-            )
+            try {
+                val koin = GlobalContext.get()
+                val adapter = koin.get<TideDlSchedulerAdapter>()
+                adapter.start()
+                TideDlStage1Startup.run(
+                    context = this@App,
+                    store = koin.get(),
+                    idMap = koin.get(),
+                    gate = koin.get(),
+                    adapter = adapter,
+                )
+            } catch (t: Throwable) {
+                android.util.Log.e(
+                    TideDlStage1.TAG,
+                    "阶段 1 启动协程异常（兜底 markReady，下载不被卡死）",
+                    t,
+                )
+                com.tidedl.app.tidedl.TideDlBootstrap.migrationError = t
+            } finally {
+                com.tidedl.app.tidedl.TideDlBootstrap.markReady()
+            }
         }
 
         context = applicationContext

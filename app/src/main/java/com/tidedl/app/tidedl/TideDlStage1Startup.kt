@@ -64,6 +64,10 @@ object TideDlStage1Startup {
         gate: BackupRestoreGate,
         adapter: TideDlSchedulerAdapter,
     ) {
+        // 各阶段耗时（TideDlStage1 tag）：真机卡顿时凭 logcat 定位哪一步挂了。
+        val t0 = android.os.SystemClock.elapsedRealtime()
+        fun elapsedMs() = android.os.SystemClock.elapsedRealtime() - t0
+        android.util.Log.i(TideDlStage1.TAG, "阶段 1 启动开始")
         try {
             val prefs = context.getSharedPreferences(
                 SharedPrefsRestoreModeStore.PREFS_NAME,
@@ -71,26 +75,33 @@ object TideDlStage1Startup {
             )
             val migrated = prefs.getBoolean(SharedPrefsRestoreModeStore.KEY_MMKV_MIGRATED, false)
             if (!migrated) {
+                android.util.Log.i(TideDlStage1.TAG, "MMKV 迁移开始")
                 val report = runMmkvMigration(context, store, idMap)
                 TideDlBootstrap.migrationReport = report
                 prefs.edit().putBoolean(SharedPrefsRestoreModeStore.KEY_MMKV_MIGRATED, true).apply()
                 android.util.Log.i(
                     TideDlStage1.TAG,
-                    "MMKV 迁移完成：成功 ${report.succeededCount}，失败 ${report.failedCount}，跳过 ${report.skippedCount}，共 ${report.totalCount}",
+                    "MMKV 迁移完成：成功 ${report.succeededCount}，失败 ${report.failedCount}，跳过 ${report.skippedCount}，共 ${report.totalCount}，耗时 ${elapsedMs()}ms",
                 )
+            } else {
+                android.util.Log.i(TideDlStage1.TAG, "MMKV 已迁移过，跳过（${elapsedMs()}ms）")
             }
             val takeover = gate.takeoverByScheduler()
             if (takeover.isFailure) {
                 android.util.Log.w(
                     TideDlStage1.TAG,
-                    "接管失败（保留 LEGACY_RESTORE）：${takeover.exceptionOrNull()?.message}",
+                    "接管失败（保留 LEGACY_RESTORE）：${takeover.exceptionOrNull()?.message}，耗时 ${elapsedMs()}ms",
                 )
+            } else {
+                android.util.Log.i(TideDlStage1.TAG, "接管完成，耗时 ${elapsedMs()}ms")
             }
             adapter.recoverAfterRestart()
+            android.util.Log.i(TideDlStage1.TAG, "断点恢复完成，耗时 ${elapsedMs()}ms")
         } catch (t: Throwable) {
             TideDlBootstrap.migrationError = t
-            android.util.Log.e(TideDlStage1.TAG, "阶段 1 启动失败（保留 LEGACY_RESTORE 兜底）", t)
+            android.util.Log.e(TideDlStage1.TAG, "阶段 1 启动失败（保留 LEGACY_RESTORE 兜底），耗时 ${elapsedMs()}ms", t)
         } finally {
+            android.util.Log.i(TideDlStage1.TAG, "阶段 1 启动结束，markReady，总耗时 ${elapsedMs()}ms")
             TideDlBootstrap.markReady()
         }
     }

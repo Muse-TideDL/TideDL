@@ -122,11 +122,13 @@ import com.tidedl.app.util.FileUtil
 import com.tidedl.app.util.getErrorReport
 import com.tidedl.app.util.makeToast
 import kotlinx.coroutines.CoroutineScope
+import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
 
 private const val TAG = "DownloadPageV2"
@@ -224,8 +226,18 @@ fun DownloadPageV2(
             UiAction.Cancel -> {
                 val adapter = schedulerAdapter
                 if (adapter != null) {
-                    scope.launch {
-                        if (!adapter.cancelSealTask(task)) downloader.cancel(task)
+                    // 2026-12-10 修复：必须在 IO 上调。之前用
+                    // rememberCoroutineScope（= Main）直接调 cancelSealTask，
+                    // 同步 Room DAO 在主线程抛 IllegalStateException，
+                    // 取消无声失败。
+                    scope.launch(Dispatchers.IO) {
+                        val ok = runCatching { adapter.cancelSealTask(task) }.getOrDefault(false) ||
+                            runCatching { downloader.cancel(task) }.getOrDefault(false)
+                        if (!ok) {
+                            withContext(Dispatchers.Main) {
+                                context.makeToast(R.string.tidedl_task_action_failed)
+                            }
+                        }
                     }
                 } else {
                     downloader.cancel(task)
@@ -234,8 +246,14 @@ fun DownloadPageV2(
             UiAction.Delete -> {
                 val adapter = schedulerAdapter
                 if (adapter != null) {
-                    scope.launch {
-                        if (!adapter.removeSealTask(task)) downloader.remove(task)
+                    scope.launch(Dispatchers.IO) {
+                        val ok = runCatching { adapter.removeSealTask(task) }.getOrDefault(false) ||
+                            runCatching { downloader.remove(task) }.getOrDefault(false)
+                        if (!ok) {
+                            withContext(Dispatchers.Main) {
+                                context.makeToast(R.string.tidedl_task_action_failed)
+                            }
+                        }
                     }
                 } else {
                     downloader.remove(task)
@@ -244,7 +262,13 @@ fun DownloadPageV2(
             UiAction.Resume -> {
                 val adapter = schedulerAdapter
                 if (adapter != null) {
-                    scope.launch { adapter.resumeSealTask(task) }
+                    scope.launch(Dispatchers.IO) {
+                        runCatching { adapter.resumeSealTask(task) }
+                            .onFailure {
+                                Log.w(TAG, "恢复失败，回落 V2 restart：${task.id}", it)
+                                runCatching { downloader.restart(task) }
+                            }
+                    }
                 } else {
                     downloader.restart(task)
                 }

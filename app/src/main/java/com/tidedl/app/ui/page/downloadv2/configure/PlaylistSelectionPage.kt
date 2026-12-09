@@ -49,6 +49,7 @@ import androidx.compose.runtime.toMutableStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -78,7 +79,10 @@ import com.tidedl.app.util.PreferenceUtil.updateInt
 import com.tidedl.app.util.USE_CUSTOM_AUDIO_PRESET
 import com.tidedl.app.util.VIDEO_FORMAT
 import com.tidedl.app.util.VIDEO_QUALITY
+import com.tidedl.app.util.makeToast
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -105,6 +109,7 @@ fun PlaylistSelectionPage(
 
     LaunchedEffect(state) { sheetState.show() }
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     val onBack: () -> Unit = {
         scope.launch { sheetState.hide() }.invokeOnCompletion { onDismissRequest() }
     }
@@ -158,7 +163,13 @@ fun PlaylistSelectionPage(
                     // 以便恢复）；失败时回落 V2 直连。
                     val adapter = schedulerAdapter
                     if (adapter != null) {
-                        scope.launch {
+                        // 2026-12-10 修复：必须在 IO 上调（适配器内部也会切
+                        // IO，这里显式写明）。之前用 rememberCoroutineScope
+                        // （= Main）直接调 enqueuePair，同步 Room DAO 在主
+                        // 线程抛 IllegalStateException，异常不是
+                        // Result.failure，.onFailure 回落跑不到、下载无声无息
+                        // 不开始。
+                        scope.launch(Dispatchers.IO) {
                             for (withState in updatedList) {
                                 val sealTask = withState.task
                                 val playlistIndex =
@@ -175,13 +186,29 @@ fun PlaylistSelectionPage(
                                     title = withState.state.viewState.title.ifBlank { null },
                                     hasInfo = withState.state.videoInfo != null,
                                 )
-                                adapter.enqueuePair(task, withState).onFailure { e ->
+                                var enqueued = false
+                                adapter.enqueuePair(task, withState).onSuccess {
+                                    enqueued = true
+                                }.onFailure { e ->
                                     android.util.Log.w(
                                         "PlaylistSelectionPage",
                                         "调度器入队失败，回落 V2 直连：${sealTask.url}",
                                         e,
                                     )
-                                    downloader.enqueue(withState)
+                                    runCatching { downloader.enqueue(withState) }
+                                        .onSuccess { enqueued = true }
+                                        .onFailure { err ->
+                                            android.util.Log.e(
+                                                "PlaylistSelectionPage",
+                                                "V2 直连入队也失败：${sealTask.url}",
+                                                err,
+                                            )
+                                        }
+                                }
+                                if (!enqueued) {
+                                    withContext(Dispatchers.Main) {
+                                        context.makeToast(R.string.tidedl_enqueue_failed)
+                                    }
                                 }
                             }
                         }

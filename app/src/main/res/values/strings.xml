@@ -457,4 +457,6 @@
     <string name="tidedl_qr_scan_hint">Point the camera at a QR code containing a link</string>
     <string name="tidedl_qr_no_link_found">No link found in this QR code</string>
     <string name="tidedl_qr_camera_permission_required">Camera permission is required to scan QR codes</string>
+    <string name="tidedl_enqueue_failed">Failed to queue download, please try again</string>
+    <string name="tidedl_task_action_failed">Action failed, please try again</string>
 </resources>
