@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowForwardIos
-import androidx.compose.material.icons.outlined.Translate
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LargeTopAppBar
@@ -36,7 +35,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
@@ -47,8 +45,6 @@ import com.tidedl.app.R
 import com.tidedl.app.ui.component.BackButton
 import com.tidedl.app.ui.component.PreferenceSingleChoiceItem
 import com.tidedl.app.ui.component.PreferenceSubtitle
-import com.tidedl.app.ui.component.PreferencesHintCard
-import com.tidedl.app.ui.page.settings.about.weblate
 import com.tidedl.app.ui.theme.TideDLTheme
 import com.tidedl.app.util.LocaleLanguageCodeMap
 import com.tidedl.app.util.PreferenceUtil
@@ -150,7 +146,6 @@ private fun LanguagePageImpl(
             rememberTopAppBarState(),
             canScroll = { true },
         )
-    val uriHandler = LocalUriHandler.current
 
     Scaffold(
         modifier = Modifier.fillMaxSize().nestedScroll(scrollBehavior.nestedScrollConnection),
@@ -165,16 +160,6 @@ private fun LanguagePageImpl(
         },
         content = {
             LazyColumn(modifier = Modifier, contentPadding = it) {
-                item {
-                    PreferencesHintCard(
-                        title = stringResource(R.string.translate),
-                        description = stringResource(R.string.translate_desc),
-                        icon = Icons.Outlined.Translate,
-                    ) {
-                        uriHandler.openUri(weblate)
-                    }
-                }
-
                 if (suggestedLocales.isNotEmpty()) {
 
                     item { PreferenceSubtitle(text = stringResource(id = R.string.suggested)) }
