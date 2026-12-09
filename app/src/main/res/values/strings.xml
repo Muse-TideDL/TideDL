@@ -450,4 +450,15 @@
         <item quantity="one">%d audio</item>
         <item quantity="other">%d audios</item>
     </plurals>
+    <!-- TideDL -->
+    <string name="tidedl_save_as">Save as: %1$s</string>
+    <string name="tidedl_images_count_size">%1$d images · %2$s</string>
+    <string name="tidedl_mixed_post_split">Mixed post: split into %1$d subtasks, %2$d videos and %3$d images will download together</string>
+    <string name="tidedl_images_selected">Images (%1$d/%2$d selected · %3$s)</string>
+    <string name="tidedl_invert_selection">Invert selection</string>
+    <string name="tidedl_scan_qr">Scan QR code</string>
+    <string name="tidedl_qr_scan_title">Scan QR code</string>
+    <string name="tidedl_qr_scan_hint">Point the camera at a QR code containing a link</string>
+    <string name="tidedl_qr_no_link_found">No link found in this QR code</string>
+    <string name="tidedl_qr_camera_permission_required">Camera permission is required to scan QR codes</string>
 </resources>

@@ -491,7 +491,7 @@ fun FormatPage(
 
 /**
  * Stage-0 TideDL 预览备注（最小展示）：建议保存路径、图片数量/大小预估、
- * 混合帖拆分说明。文案暂为中文硬编码（stage-1 再抽 strings.xml）。
+ * 混合帖拆分说明。文案在 strings.xml（tidedl_*），中英文均已提供。
  * 全部字段为空时不渲染任何内容。
  */
 @Composable
@@ -499,17 +499,27 @@ private fun TideDlPreviewNotes(state: SelectionState.FormatSelection) {
     val preview = state.previewModel
     val splitPlan = state.splitPlan
     val lines = buildList {
-        state.suggestedOutputPath?.let { add("将保存为：$it") }
+        state.suggestedOutputPath?.let { add(stringResource(R.string.tidedl_save_as, it)) }
         if (preview != null && preview.totalImageCount > 0) {
-            add("图片 ${preview.totalImageCount} 张 · ${preview.estimatedSizeLabel}")
+            add(
+                stringResource(
+                    R.string.tidedl_images_count_size,
+                    preview.totalImageCount,
+                    preview.estimatedSizeLabel,
+                )
+            )
             preview.incompleteNote?.let { add(it) }
         }
         if (splitPlan != null && splitPlan.split) {
             val videoCount = splitPlan.subtasks.count { it.type == MediaKind.VIDEO }
             val imageCount = splitPlan.subtasks.count { it.engine == EngineId.NATIVE_IMAGE }
             add(
-                "混合帖：已拆为 ${splitPlan.subtasks.size} 个子任务，" +
-                    "视频 $videoCount 个、图片 $imageCount 张将随本次下载",
+                stringResource(
+                    R.string.tidedl_mixed_post_split,
+                    splitPlan.subtasks.size,
+                    videoCount,
+                    imageCount,
+                )
             )
         }
         splitPlan?.warnings?.forEach { add(it) }
@@ -550,13 +560,22 @@ private fun TideDlImageSelection(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "图片（已选 ${preview.selectedImageCount}/${preview.totalImageCount} 张 · ${preview.estimatedSizeLabel}）",
+                text = stringResource(
+                    R.string.tidedl_images_selected,
+                    preview.selectedImageCount,
+                    preview.totalImageCount,
+                    preview.estimatedSizeLabel,
+                ),
                 style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.weight(1f),
             )
-            TextButton(onClick = { onActionPost(Action.SelectAllImages) }) { Text("全选") }
-            TextButton(onClick = { onActionPost(Action.DeselectAllImages) }) { Text("反选") }
+            TextButton(onClick = { onActionPost(Action.SelectAllImages) }) {
+                Text(stringResource(R.string.select_all))
+            }
+            TextButton(onClick = { onActionPost(Action.DeselectAllImages) }) {
+                Text(stringResource(R.string.tidedl_invert_selection))
+            }
         }
         preview.images.forEach { image ->
             Row(

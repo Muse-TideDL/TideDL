@@ -76,6 +76,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.tidedl.app.App
 import com.tidedl.app.R
 import com.tidedl.app.download.DownloaderV2
 import com.tidedl.app.download.TaskFactory
@@ -96,6 +97,7 @@ import com.tidedl.app.ui.page.download.VideoSelectionSlider
 import com.tidedl.app.ui.page.settings.general.DialogCheckBoxItem
 import com.tidedl.app.ui.theme.SealTheme
 import com.tidedl.app.ui.theme.generateLabelColor
+import com.tidedl.app.util.DownloadUtil
 import com.tidedl.app.util.EXTRACT_AUDIO
 import com.tidedl.app.util.Format
 import com.tidedl.app.util.MERGE_MULTI_AUDIO_STREAM
@@ -116,6 +118,7 @@ import com.tidedl.app.util.VideoInfo
 import com.tidedl.app.util.toHttpsUrl
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
@@ -187,10 +190,27 @@ fun FormatPage(
                 selectedSubtitles = selectedSubtitles,
                 selectedAutoCaptions = selectedAutoCaptions,
             )
+            // TideDL 参数对照自动化（格式页路径）：与预设路径一致，入队前生成
+            // yt-dlp 参数并做不变量校验、记日志；只对照、不执行、不阻塞入队。
+            // 实际下载参数仍以 DownloadUtil.downloadVideo 组装的为准。
+            val pageUrl = videoInfo.webpageUrl ?: videoInfo.originalUrl
+            if (!pageUrl.isNullOrBlank()) {
+                scope.launch(Dispatchers.IO) {
+                    runCatching {
+                        val route = tideDlBridge.route(pageUrl)
+                        tideDlBridge.checkEnqueueArgs(
+                            sourceUrl = route.normalizedUrl,
+                            kind = route.kind,
+                            preferences = sealTaskWithState.task.preferences,
+                            outputDir = if (audioOnly) App.audioDownloadDir else App.videoDownloadDir,
+                            outputTemplate = DownloadUtil.BASENAME,
+                        )
+                    }.onFailure { Log.w(TAG, "TideDL 参数对照失败：$pageUrl", it) }
+                }
+            }
             // 阶段 1：经调度器入队（Room 为事实来源）；失败时回落 V2 直连。
             // 无 URL 时无法建 Room 任务，直接走 V2（probe 一定来自 URL，防御性）。
             val adapter = schedulerAdapter
-            val pageUrl = videoInfo.webpageUrl ?: videoInfo.originalUrl
             if (adapter != null && !pageUrl.isNullOrBlank()) {
                 val route = tideDlBridge.route(pageUrl)
                 val task = adapter.buildDownloadTask(
@@ -235,8 +255,7 @@ fun FormatPage(
                 downloader.enqueue(sealTaskWithState)
             }
             // Stage-0 命名建议（仅日志/展示用）：实际下载仍用 yt-dlp -o 模板。
-            // 参数对照见 DownloadDialogViewModel.downloadWithPreset（预设路径）；
-            // 格式页的实际参数由 DownloadUtil.downloadVideo 组装并已记日志。
+            // 参数对照已在本页入队前自动执行（见上），与预设路径一致。
             Log.d(
                 TAG,
                 "建议保存为：${tideDlBridge.suggestedOutputPath(videoInfo, audioOnly)}",

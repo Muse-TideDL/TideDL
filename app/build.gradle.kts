@@ -185,6 +185,10 @@ dependencies {
 
     implementation(libs.okhttp)
 
+    // TideDL: QR scan entry (CameraX + ZXing core, no Play Services dependency).
+    implementation(libs.bundles.cameraX)
+    implementation(libs.zxing.core)
+
     implementation(libs.bundles.youtubedlAndroid)
 
     implementation(libs.mmkv)

@@ -31,6 +31,7 @@ import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.ContentPasteGo
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Link
+import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -138,6 +139,7 @@ private fun InputUrlPageImpl(
     var url by remember { mutableStateOf("") }
     var showPasteDialog by remember { mutableStateOf(false) }
     var showSavedUrlDialog by remember { mutableStateOf(false) }
+    var showQrScanner by remember { mutableStateOf(false) }
 
     Column(modifier = modifier) {
         Header(
@@ -204,6 +206,22 @@ private fun InputUrlPageImpl(
                 }
             }
 
+            // TideDL：二维码扫码入口（P0）。扫到的链接直接一次入队。
+            item(key = "scan qr") {
+                SuggestionChip(
+                    modifier = Modifier.animateItem(),
+                    onClick = { showQrScanner = true },
+                    label = { Text(stringResource(R.string.tidedl_scan_qr)) },
+                    icon = {
+                        Icon(
+                            imageVector = Icons.Outlined.QrCodeScanner,
+                            contentDescription = null,
+                            modifier = Modifier.size(SuggestionChipDefaults.IconSize),
+                        )
+                    },
+                )
+            }
+
             item(key = "saved urls") {
                 val addToSavedLinks by remember {
                     derivedStateOf { url.isNotBlank() && !savedLinks.contains(url) }
@@ -257,7 +275,14 @@ private fun InputUrlPageImpl(
                 icon = Icons.AutoMirrored.Outlined.ArrowForward,
                 text = stringResource(R.string.proceed),
             ) {
-                onActionPost(Action.ProceedWithURLs(listOf(url)))
+                // TideDL 批量导入：输入框里粘贴的多链接文本全部拆出、一次入队；
+                // 无链接时保持原行为（原样提交，走既有报错路径）。
+                val pastedUrls = findURLsFromString(url).toSet().toList()
+                onActionPost(
+                    Action.ProceedWithURLs(
+                        if (pastedUrls.isNotEmpty()) pastedUrls else listOf(url)
+                    )
+                )
             }
         }
     }
@@ -275,6 +300,16 @@ private fun InputUrlPageImpl(
             onRemoveLink = onRemoveSavedLink,
             onActionPost = onActionPost,
             onDismissRequest = { showSavedUrlDialog = false },
+        )
+    }
+
+    if (showQrScanner) {
+        QrScanDialog(
+            onResult = { urls ->
+                showQrScanner = false
+                if (urls.isNotEmpty()) onActionPost(Action.ProceedWithURLs(urls))
+            },
+            onDismissRequest = { showQrScanner = false },
         )
     }
 }
