@@ -4,11 +4,11 @@ import android.content.Context
 import android.util.Log
 import com.junkfood.seal.util.DownloadUtil
 import com.junkfood.seal.util.FileUtil.getArchiveFile
-import com.junkfood.seal.util.PreferenceUtil.CONVERT_ASS
-import com.junkfood.seal.util.PreferenceUtil.CONVERT_LRC
-import com.junkfood.seal.util.PreferenceUtil.CONVERT_M4A
-import com.junkfood.seal.util.PreferenceUtil.CONVERT_SRT
-import com.junkfood.seal.util.PreferenceUtil.CONVERT_VTT
+import com.junkfood.seal.util.CONVERT_ASS
+import com.junkfood.seal.util.CONVERT_LRC
+import com.junkfood.seal.util.CONVERT_M4A
+import com.junkfood.seal.util.CONVERT_SRT
+import com.junkfood.seal.util.CONVERT_VTT
 import com.junkfood.seal.util.VideoInfo
 import com.tidedl.core.cookie.CookieVault
 import com.tidedl.core.engine.DownloadOptions
