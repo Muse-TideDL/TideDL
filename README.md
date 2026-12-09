@@ -19,7 +19,7 @@
 
 ## 下载
 
-在 [Releases](../../releases) 页面下载最新预览版 APK（通用包适用于所有架构，另有分架构包）。
+在 [Releases](https://github.com/Muse-TideDL/TideDL/releases) 页面下载最新预览版 APK（通用包适用于所有架构，另有分架构包）。
 
 最低支持 Android 8.0（API 24）。
 
