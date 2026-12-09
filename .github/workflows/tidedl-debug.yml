@@ -43,7 +43,8 @@ jobs:
         # 单测（内存 Room 库 + FakeDownloaderV2）。失败则不编 APK。
         # 2026-12-10 增加：TideDlBootstrapTest（awaitReady 超时兜底）、
         # TideDlSchedulerAdapterMainThreadTest（主线程调适配器回归）。
-        run: ./gradlew :app:testGenericDebugUnitTest --tests "com.tidedl.app.tidedl.TideDlDatabaseTest" --tests "com.tidedl.app.tidedl.TideDlSchedulerAdapterTest" --tests "com.tidedl.app.tidedl.TideDlBootstrapTest" --tests "com.tidedl.app.tidedl.TideDlSchedulerAdapterMainThreadTest" --stacktrace
+        # 2026-12-10 第二轮增加：UpdateUtilTest（yt-dlp 版本下限比较）。
+        run: ./gradlew :app:testGenericDebugUnitTest --tests "com.tidedl.app.tidedl.TideDlDatabaseTest" --tests "com.tidedl.app.tidedl.TideDlSchedulerAdapterTest" --tests "com.tidedl.app.tidedl.TideDlBootstrapTest" --tests "com.tidedl.app.tidedl.TideDlSchedulerAdapterMainThreadTest" --tests "com.tidedl.app.tidedl.UpdateUtilTest" --stacktrace
 
       - name: Build Debug APK
         run: ./gradlew assembleGenericDebug --stacktrace

@@ -35,7 +35,10 @@ fun YtdlpUpdater() {
         val lastUpdateTime = YT_DLP_UPDATE_TIME.getLong()
         val currentTime = System.currentTimeMillis()
 
-        if (currentTime < lastUpdateTime + YT_DLP_UPDATE_INTERVAL.getLong()) {
+        // 第二轮修复（2026-12-10）：记录版本低于随包下限时绕过每周节流，
+        // 立即拉新版；否则已安装用户可能一周内仍在设置页看到旧版本。
+        val belowBundledFloor = UpdateUtil.isYtDlpOlderThan(YT_DLP_VERSION.getString())
+        if (!belowBundledFloor && currentTime < lastUpdateTime + YT_DLP_UPDATE_INTERVAL.getLong()) {
             return@LaunchedEffect
         }
 

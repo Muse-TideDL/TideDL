@@ -39,6 +39,34 @@ object UpdateUtil {
     private const val X64 = "x86_64"
     private const val TAG = "UpdateUtil"
 
+    /**
+     * 第二轮修复（2026-12-10）：随包内置的 yt-dlp 版本下限。
+     * app/src/main/res/raw/ytdlp 覆盖了 youtubedl-android 库自带的
+     * R.raw.ytdlp（0.18.1 内嵌 2025.11.12），新装直接用 2026.12.06；
+     * 但已安装用户的 noBackupFilesDir 里已有旧二进制，init 不会重拷，
+     * [YtdlpUpdater] 的每周节流又可能让设置页继续显示旧版本。记录版本
+     * 低于该下限时，更新器绕过节流立即拉新版，保证设置里显示的版本确实变新。
+     */
+    const val BUNDLED_YT_DLP_VERSION = "2026.12.06"
+
+    /**
+     * 纯函数：[version] 是否低于 [floor]。空串/无法解析视为低于下限
+     * （从未更新过）。版本号按点分数字段逐段比较，2026.12.06 这类日期
+     * 版与 nightly 的 2026.12.8.232658.dev0 后缀都能比（非数字段按 0 计）。
+     */
+    fun isYtDlpOlderThan(version: String, floor: String = BUNDLED_YT_DLP_VERSION): Boolean {
+        fun parts(v: String): List<Int> = v.split(".", "-").map { it.toIntOrNull() ?: 0 }
+        val a = parts(version)
+        val b = parts(floor)
+        val n = maxOf(a.size, b.size)
+        for (i in 0 until n) {
+            val x = a.getOrElse(i) { 0 }
+            val y = b.getOrElse(i) { 0 }
+            if (x != y) return x < y
+        }
+        return false
+    }
+
     private val client = OkHttpClient()
     private val requestForLatestRelease =
         Request.Builder()
