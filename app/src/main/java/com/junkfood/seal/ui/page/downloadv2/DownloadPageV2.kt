@@ -314,6 +314,7 @@ fun DownloadPageV2(
             FormatPage(
                 state = selectionState,
                 onDismissRequest = { dialogViewModel.postAction(Action.Reset) },
+                onActionPost = { dialogViewModel.postAction(it) },
             )
 
         is DownloadDialogViewModel.SelectionState.PlaylistSelection -> {

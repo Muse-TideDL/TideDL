@@ -52,6 +52,7 @@ import androidx.compose.material.icons.outlined.SettingsSuggest
 import androidx.compose.material.icons.outlined.VideoFile
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
@@ -64,6 +65,7 @@ import androidx.compose.material3.SheetValue
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -460,6 +462,7 @@ fun FormatPage(
     modifier: Modifier = Modifier,
     state: SelectionState.FormatSelection,
     onDismissRequest: () -> Unit,
+    onActionPost: (Action) -> Unit = {},
 ) {
     val sheetState =
         androidx.compose.material.rememberModalBottomSheetState(
@@ -478,8 +481,11 @@ fun FormatPage(
             onNavigateBack = {
                 scope.launch { sheetState.hide() }.invokeOnCompletion { onDismissRequest() }
             },
+            splitPlan = state.splitPlan,
+            previewModel = state.previewModel,
         )
         TideDlPreviewNotes(state)
+        TideDlImageSelection(state, onActionPost)
     }
 }
 
@@ -503,7 +509,7 @@ private fun TideDlPreviewNotes(state: SelectionState.FormatSelection) {
             val imageCount = splitPlan.subtasks.count { it.engine == EngineId.NATIVE_IMAGE }
             add(
                 "混合帖：已拆为 ${splitPlan.subtasks.size} 个子任务，" +
-                    "视频 $videoCount 个将随本次下载；图片 $imageCount 张暂不支持自动下载",
+                    "视频 $videoCount 个、图片 $imageCount 张将随本次下载",
             )
         }
         splitPlan?.warnings?.forEach { add(it) }
@@ -519,6 +525,57 @@ private fun TideDlPreviewNotes(state: SelectionState.FormatSelection) {
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+        }
+    }
+}
+
+/**
+ * 图片勾选（M1 图片下载器落地）：按 PreviewModel 已有设计——每张图
+ * 带分辨率与原图/缩略图标记、可勾选；全选/反选、已选数量与大小预估。
+ * 无图片时不渲染。勾选状态经 Action 回 ViewModel，入队时按已选项下载。
+ */
+@Composable
+private fun TideDlImageSelection(
+    state: SelectionState.FormatSelection,
+    onActionPost: (Action) -> Unit,
+) {
+    val preview = state.previewModel ?: return
+    if (preview.images.isEmpty()) return
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "图片（已选 ${preview.selectedImageCount}/${preview.totalImageCount} 张 · ${preview.estimatedSizeLabel}）",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(onClick = { onActionPost(Action.SelectAllImages) }) { Text("全选") }
+            TextButton(onClick = { onActionPost(Action.DeselectAllImages) }) { Text("反选") }
+        }
+        preview.images.forEach { image ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onActionPost(Action.ToggleImageSelection(image.index)) },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Checkbox(
+                    checked = image.selected,
+                    onCheckedChange = { onActionPost(Action.ToggleImageSelection(image.index)) },
+                )
+                Text(
+                    text = "${(image.index + 1).toString().padStart(3, '0')} · ${image.resolutionLabel} · ${image.qualityLabel}" +
+                        (image.ext?.let { " · $it" } ?: ""),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
     }
 }

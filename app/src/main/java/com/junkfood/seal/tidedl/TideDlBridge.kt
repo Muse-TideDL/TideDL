@@ -89,27 +89,46 @@ class TideDlBridge(
         )
         val probe = SealPreviewMapper.toProbeResult(input)
         val preview = SealPreviewMapper.toPreviewModel(input)
-        val splitPlan = if (route.kind == MediaKind.MIXED_POST) {
-            val parent = DownloadTask.newQueued(
-                sourceUrl = route.normalizedUrl,
-                normalizedUrl = route.normalizedUrl,
-                engine = EngineId.YTDLP,
-                type = MediaKind.MIXED_POST,
-                siteId = route.site?.id,
-                title = videoInfo.title.ifBlank { null },
-                author = videoInfo.uploader ?: videoInfo.channel,
-                thumbnailUrl = videoInfo.thumbnail,
-                postId = videoInfo.id.ifBlank { null },
-            )
-            MixedPostSplitter.split(probe, parent).also { plan ->
-                Log.d(TAG, "混合帖拆分：group=${plan.groupId} 子任务=${plan.subtasks.size} " +
-                    "警告=${plan.warnings}")
+        // 混合帖拆成视频 + 图片两个子任务；纯图集走 single() 生成一个
+        // NATIVE_IMAGE 任务（M2 延期站点返回空计划 + 提示，不建任务）。
+        val splitPlan = when (route.kind) {
+            MediaKind.MIXED_POST, MediaKind.GALLERY -> {
+                val parent = DownloadTask.newQueued(
+                    sourceUrl = route.normalizedUrl,
+                    normalizedUrl = route.normalizedUrl,
+                    engine = if (route.kind == MediaKind.GALLERY) EngineId.NATIVE_IMAGE else EngineId.YTDLP,
+                    type = route.kind,
+                    siteId = route.site?.id,
+                    title = videoInfo.title.ifBlank { null },
+                    author = videoInfo.uploader ?: videoInfo.channel,
+                    thumbnailUrl = videoInfo.thumbnail,
+                    postId = videoInfo.id.ifBlank { null },
+                )
+                if (route.kind == MediaKind.MIXED_POST) {
+                    MixedPostSplitter.split(probe, parent).also { plan ->
+                        Log.d(TAG, "混合帖拆分：group=${plan.groupId} 子任务=${plan.subtasks.size} " +
+                            "警告=${plan.warnings}")
+                    }
+                } else {
+                    MixedPostSplitter.single(probe, parent)
+                }
             }
-        } else {
-            null
+            else -> null
         }
         return Triple(probe, preview, splitPlan)
     }
+
+    /** 由预览模型的已勾选图片生成下载请求（只含 selected=true 的项）。 */
+    fun buildImageRequests(
+        previewModel: PreviewModel,
+        postId: String?,
+        siteId: String?,
+    ): List<com.tidedl.core.image.NativeImageExtractor.ImageDownloadRequest> =
+        com.tidedl.core.image.NativeImageExtractor.buildDownloadRequests(
+            previewModel.selectedImages,
+            postId,
+            siteId,
+        )
 
     /** DownloadPreferences → DownloadOptions（P0 字段，Q-11）。 */
     fun mapPreferences(

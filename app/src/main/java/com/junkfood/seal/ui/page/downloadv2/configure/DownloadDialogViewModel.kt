@@ -12,8 +12,10 @@ import com.junkfood.seal.tidedl.TideDlSchedulerAdapter
 import com.junkfood.seal.util.DownloadUtil
 import com.junkfood.seal.util.PlaylistResult
 import com.junkfood.seal.util.VideoInfo
+import com.tidedl.core.engine.EngineId
 import com.tidedl.core.engine.SplitPlan
 import com.tidedl.core.preview.PreviewModel
+import com.tidedl.core.queue.DownloadTask
 import com.tidedl.core.router.MediaKind
 import com.yausername.youtubedl_android.YoutubeDL
 import kotlinx.coroutines.Dispatchers
@@ -41,8 +43,8 @@ class DownloadDialogViewModel(
          * Stage-0 TideDL 增强字段（全可选，默认缺省；旧调用方不受影响）：
          * previewModel = 标题/封面/作者/时长/图库；suggestedOutputPath = 按命名
          * 模板渲染的“将保存为”路径（仅展示，实际下载仍用 yt-dlp -o 模板）；
-         * splitPlan = 混合帖的拆分子任务计划（仅视频子任务可在阶段 0 入队，
-         * 图片子任务尚无执行路径，见 STAGE0_REPORT）。
+         * splitPlan = 混合帖/图集的拆分子任务计划（视频子任务走 yt-dlp，
+         * 图片子任务走 OkHttp 图片下载器，见 TideDlImageExecutor）。
          */
         data class FormatSelection(
             val info: VideoInfo,
@@ -100,6 +102,13 @@ class DownloadDialogViewModel(
         ) : Action
 
         data object Cancel : Action
+
+        /** 图片勾选（PreviewModel 已有设计，见 core/preview/PreviewModel）： */
+        data class ToggleImageSelection(val index: Int) : Action
+
+        data object SelectAllImages : Action
+
+        data object DeselectAllImages : Action
     }
 
     private val mSelectionStateFlow: MutableStateFlow<SelectionState> =
@@ -123,12 +132,22 @@ class DownloadDialogViewModel(
                 is Action.FetchPlaylist -> fetchPlaylist(this)
                 is Action.DownloadWithPreset -> downloadWithPreset(urlList, preferences)
                 is Action.RunCommand -> runCommand(url, template, preferences)
+                is Action.ToggleImageSelection -> updatePreviewModel { it.toggleImage(index) }
+                Action.SelectAllImages -> updatePreviewModel { it.selectAllImages() }
+                Action.DeselectAllImages -> updatePreviewModel { it.deselectAllImages() }
                 Action.HideSheet -> hideDialog()
                 is Action.ShowSheet -> showDialog(this)
                 Action.Cancel -> cancel()
                 Action.Reset -> resetSelectionState()
             }
         }
+    }
+
+    /** 更新当前 FormatSelection 的 PreviewModel（图片勾选状态）。 */
+    private fun updatePreviewModel(transform: (PreviewModel) -> PreviewModel) {
+        val current = mSelectionStateFlow.value as? SelectionState.FormatSelection ?: return
+        val preview = current.previewModel ?: return
+        mSelectionStateFlow.update { current.copy(previewModel = transform(preview)) }
     }
 
     private fun proceedWithUrls(action: Action.ProceedWithURLs) {
@@ -282,9 +301,22 @@ class DownloadDialogViewModel(
                         "建议保存为：${tideDlBridge.suggestedOutputPath(info, preferences.extractAudio)}",
                     )
                 }
+                // 图片子任务：只认与当前链接匹配的拆分计划（多链接时防串）。
+                val imageSubtask = selection?.splitPlan
+                    ?.takeIf { it.parentUrl == route.normalizedUrl }
+                    ?.subtasks?.firstOrNull { it.engine == EngineId.NATIVE_IMAGE }
+                val adapter = schedulerAdapter
+                // 纯图集：只下图片，不建 yt-dlp 视频任务（否则 yt-dlp 会把图帖当视频下）。
+                if (route.kind == MediaKind.GALLERY && imageSubtask != null) {
+                    if (adapter != null) {
+                        enqueueImageSubtask(adapter, selection, imageSubtask)
+                    } else {
+                        Log.w(TAG, "图片子任务无调度器，跳过：$url")
+                    }
+                    return@forEach
+                }
                 // 阶段 1：经调度器入队（Room 为事实来源，去重命中返回既有任务）；
                 // 适配器不可用/失败时回落 V2 直连，不阻塞下载。
-                val adapter = schedulerAdapter
                 if (adapter != null) {
                     val task = adapter.buildDownloadTask(
                         route = route,
@@ -312,12 +344,44 @@ class DownloadDialogViewModel(
                         Log.w(TAG, "调度器入队失败，回落 V2 直连：$url", it)
                         downloader.enqueue(sealTask)
                     }
+                    // 混合帖：视频任务入队后，再入队图片子任务（同一组，失败单项可单独重试）。
+                    if (imageSubtask != null) {
+                        enqueueImageSubtask(adapter, selection, imageSubtask)
+                    }
                 } else {
                     downloader.enqueue(Task(url = url, preferences = preferences))
                 }
             }
         }
         hideDialog()
+    }
+
+    /**
+     * 图片子任务入队：按预览模型的当前勾选生成下载请求（未勾选的不下）。
+     * 预览模型缺失（未做预览增强）或一张都没选时跳过，只记日志、不阻塞视频任务。
+     */
+    private suspend fun enqueueImageSubtask(
+        adapter: TideDlSchedulerAdapter,
+        selection: SelectionState.FormatSelection?,
+        imageSubtask: DownloadTask,
+    ) {
+        val preview = selection?.previewModel
+        if (preview == null) {
+            Log.w(TAG, "图片子任务无预览模型，跳过：${imageSubtask.normalizedUrl}")
+            return
+        }
+        val requests = tideDlBridge.buildImageRequests(
+            preview,
+            imageSubtask.postId,
+            imageSubtask.siteId,
+        )
+        if (requests.isEmpty()) {
+            Log.i(TAG, "图片子任务无已选图片，跳过：${imageSubtask.normalizedUrl}")
+            return
+        }
+        adapter.enqueueImageTask(imageSubtask, requests).onFailure {
+            Log.w(TAG, "图片子任务入队失败：${imageSubtask.normalizedUrl}", it)
+        }
     }
 
     private fun runCommand(

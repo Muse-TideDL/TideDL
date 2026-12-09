@@ -102,6 +102,9 @@ import com.junkfood.seal.util.MERGE_MULTI_AUDIO_STREAM
 import com.junkfood.seal.util.PreferenceUtil.getBoolean
 import com.junkfood.seal.tidedl.TideDlBridge
 import com.junkfood.seal.tidedl.TideDlSchedulerAdapter
+import com.tidedl.core.engine.EngineId
+import com.tidedl.core.engine.SplitPlan
+import com.tidedl.core.preview.PreviewModel
 import com.junkfood.seal.util.PreferenceUtil.getString
 import com.junkfood.seal.util.PreferenceUtil.updateString
 import com.junkfood.seal.util.SUBTITLE
@@ -136,6 +139,10 @@ fun FormatPage(
     tideDlBridge: TideDlBridge = koinInject(),
     schedulerAdapter: TideDlSchedulerAdapter? = koinInject(),
     onNavigateBack: () -> Unit = {},
+    /** 混合帖/图集的拆分计划（DownloadDialogV2 的 FormatSelection 传入）；无则不处理图片。 */
+    splitPlan: SplitPlan? = null,
+    /** 预览模型（带图片勾选状态）；无则图片子任务无法生成请求列表。 */
+    previewModel: PreviewModel? = null,
 ) {
     if (videoInfo.formats.isNullOrEmpty()) return
     val audioOnly = EXTRACT_AUDIO.getBoolean()
@@ -200,6 +207,28 @@ fun FormatPage(
                     adapter.enqueuePair(task, sealTaskWithState).onFailure {
                         Log.w(TAG, "调度器入队失败，回落 V2 直连：${videoInfo.webpageUrl}", it)
                         downloader.enqueue(sealTaskWithState)
+                    }
+                    // 混合帖：视频任务入队后，再入队图片子任务（只认与本页链接匹配的拆分计划）。
+                    val imageSubtask = splitPlan
+                        ?.takeIf { it.parentUrl == route.normalizedUrl }
+                        ?.subtasks?.firstOrNull { it.engine == EngineId.NATIVE_IMAGE }
+                    if (imageSubtask != null) {
+                        if (previewModel == null) {
+                            Log.w(TAG, "图片子任务无预览模型，跳过：${imageSubtask.normalizedUrl}")
+                        } else {
+                            val requests = tideDlBridge.buildImageRequests(
+                                previewModel,
+                                imageSubtask.postId,
+                                imageSubtask.siteId,
+                            )
+                            if (requests.isEmpty()) {
+                                Log.i(TAG, "图片子任务无已选图片，跳过：${imageSubtask.normalizedUrl}")
+                            } else {
+                                adapter.enqueueImageTask(imageSubtask, requests).onFailure {
+                                    Log.w(TAG, "图片子任务入队失败：${imageSubtask.normalizedUrl}", it)
+                                }
+                            }
+                        }
                     }
                 }
             } else {

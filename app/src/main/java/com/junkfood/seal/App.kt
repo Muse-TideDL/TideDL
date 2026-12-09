@@ -19,10 +19,13 @@ import com.google.android.material.color.DynamicColors
 import com.junkfood.seal.download.DownloaderV2
 import com.junkfood.seal.download.DownloaderV2Impl
 import com.junkfood.seal.tidedl.AndroidKeyStoreCryptoProvider
+import com.junkfood.seal.tidedl.ImageTaskRunner
+import com.junkfood.seal.tidedl.OkHttpImageHttpClient
 import com.junkfood.seal.tidedl.SharedPrefsCookieStore
 import com.junkfood.seal.tidedl.SharedPrefsRestoreModeStore
 import com.junkfood.seal.tidedl.TideDlBridge
 import com.junkfood.seal.tidedl.TideDlCookieFiles
+import com.junkfood.seal.tidedl.TideDlImageExecutor
 import com.junkfood.seal.tidedl.TideDlSchedulerAdapter
 import com.junkfood.seal.tidedl.TideDlStage1
 import com.junkfood.seal.tidedl.TideDlStage1Startup
@@ -59,6 +62,8 @@ import com.junkfood.seal.util.YT_DLP_VERSION
 import com.tencent.mmkv.MMKV
 import com.tidedl.core.cookie.CookieVault
 import com.tidedl.core.engine.YtDlpEngine
+import com.tidedl.core.image.ImageHttpClient
+import com.tidedl.core.image.NativeImageEngine
 import com.yausername.aria2c.Aria2c
 import com.yausername.ffmpeg.FFmpeg
 import com.yausername.youtubedl_android.YoutubeDL
@@ -100,6 +105,19 @@ class App : Application() {
                     single { YtDlpEngine() }
                     single { TideDlCookieFiles(androidContext(), get()) }
                     single { TideDlBridge(androidContext(), get(), get()) }
+                    // TideDL 图片下载器（M1）：OkHttp 传输 + 原生图片引擎 +
+                    // 执行器（Cookie 头按域名匹配、入库历史 + 媒体库扫描）。
+                    // 按接口类型注册：引擎要 ImageHttpClient、适配器要 ImageTaskRunner。
+                    single<ImageHttpClient> { OkHttpImageHttpClient() }
+                    single { NativeImageEngine(get()) }
+                    single<ImageTaskRunner> {
+                        TideDlImageExecutor(
+                            context = androidContext(),
+                            engine = get(),
+                            cookieVault = get(),
+                            bridge = get(),
+                        )
+                    }
                     // TideDL stage-1：Room 落地（M1_INTEGRATION.md §3 准入条件 1、3、4）。
                     // 独立 TideDlDatabase v1，不并入上游 AppDatabase v5；状态变更只写
                     // Room，V2 的 taskStateMap 降级为执行期镜像（TideDlSchedulerAdapter）。
@@ -128,6 +146,7 @@ class App : Application() {
                             taskDao = get(),
                             downloader = get(),
                             gate = get(),
+                            imageRunner = get(),
                         )
                     }
                     viewModel { DownloadDialogViewModel(downloader = get(), tideDlBridge = get(), schedulerAdapter = get()) }

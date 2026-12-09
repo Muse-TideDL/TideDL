@@ -136,11 +136,23 @@ object MixedPostSplitter {
             MediaKind.AUDIO, MediaKind.VIDEO, MediaKind.PLAYLIST -> EngineId.YTDLP
             MediaKind.MIXED_POST, MediaKind.UNSUPPORTED -> EngineId.YTDLP // 兜底
         }
+        // 子任务只下载自己引擎的媒体项：图集任务不带 video-0（否则执行层会
+        // 收到一个没有对应图片请求的项）；视频任务同理只带视频项。
+        val ownItems = probe.mediaItems.filter { it.preferredEngine == engine }
+        if (engine == EngineId.NATIVE_IMAGE && ownItems.isEmpty()) {
+            return SplitPlan(
+                groupId = parentTask.groupId ?: parentTask.id,
+                parentUrl = parentTask.sourceUrl,
+                subtasks = emptyList(),
+                split = false,
+                warnings = listOf("未从该内容解析出图片，无法创建图片下载任务。"),
+            )
+        }
         val task = parentTask.copy(
             engine = engine,
-            mediaItemIds = probe.mediaItems.map { it.id },
-            mediaItemCount = probe.mediaItems.size.coerceAtLeast(1),
-            totalBytes = probe.mediaItems.sumOf { it.fileSizeBytes ?: 0L }.takeIf { it > 0L },
+            mediaItemIds = ownItems.map { it.id },
+            mediaItemCount = ownItems.size.coerceAtLeast(1),
+            totalBytes = ownItems.sumOf { it.fileSizeBytes ?: 0L }.takeIf { it > 0L },
         )
         return SplitPlan(
             groupId = task.groupId ?: task.id,

@@ -9,12 +9,19 @@ import com.junkfood.seal.tidedl.db.RoomTaskIdMap
 import com.junkfood.seal.tidedl.db.RoomTaskStore
 import com.junkfood.seal.tidedl.db.TideDlDatabase
 import com.tidedl.core.engine.EngineId
+import com.tidedl.core.engine.ProgressListener
+import com.tidedl.core.image.ImageDownloadResult
+import com.tidedl.core.image.ImageItem
+import com.tidedl.core.image.NativeImageExtractor
+import com.tidedl.core.image.NativeImageExtractor.ImageDownloadRequest
 import com.tidedl.core.queue.BackupRestoreGate
 import com.tidedl.core.queue.DownloadTask
 import com.tidedl.core.queue.InMemoryQueueScheduler
 import com.tidedl.core.queue.TaskStatus
 import com.tidedl.core.router.MediaKind
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -207,5 +214,197 @@ class TideDlSchedulerAdapterTest {
         val report = adapter.recoverAfterRestart()
         assertTrue(report.requeuedIds.isEmpty())
         assertNotNull(report)
+    }
+
+    // ------------------------------------------------------------------
+    // 图片下载器（M1）：泵的图片分支 + 入队/去重/取消/重建
+    // ------------------------------------------------------------------
+
+    /** 假图片执行器：run 按预设结果返回，不碰网络与文件系统。 */
+    private class FakeImageRunner(
+        var runResult: (DownloadTask) -> ImageDownloadResult = { task ->
+            ImageDownloadResult(
+                taskId = task.id,
+                completed = emptyList(),
+                skippedDedup = emptyList(),
+                failed = emptyList(),
+                cancelled = false,
+                outputDir = "/tmp/x",
+            )
+        },
+        var rebuildResult: List<ImageDownloadRequest>? = null,
+    ) : ImageTaskRunner {
+        var runCalls = 0
+        var cancelCalls = mutableListOf<String>()
+        var libraryCalls = mutableListOf<String>()
+        var startedLatch: java.util.concurrent.CountDownLatch? = null
+        var releaseLatch: java.util.concurrent.CountDownLatch? = null
+
+        override fun run(
+            task: DownloadTask,
+            requests: List<ImageDownloadRequest>,
+            listener: ProgressListener,
+        ): ImageDownloadResult {
+            runCalls++
+            startedLatch?.countDown()
+            releaseLatch?.await(10, java.util.concurrent.TimeUnit.SECONDS)
+            return runResult(task)
+        }
+
+        override fun cancel(taskId: String): Boolean {
+            cancelCalls += taskId
+            return true
+        }
+
+        override fun rebuildRequests(task: DownloadTask): List<ImageDownloadRequest>? = rebuildResult
+
+        override fun completeToLibrary(task: DownloadTask, result: ImageDownloadResult) {
+            libraryCalls += task.id
+        }
+    }
+
+    private fun imageTask(url: String = "https://x.com/u/status/123") = DownloadTask(
+        id = DownloadTask.generateId(),
+        sourceUrl = url,
+        normalizedUrl = url,
+        engine = EngineId.NATIVE_IMAGE,
+        type = MediaKind.GALLERY,
+        siteId = "x",
+        author = "someuser",
+        postId = "123",
+    )
+
+    private fun imageRequests(): List<ImageDownloadRequest> {
+        val images = listOf(
+            ImageItem(index = 0, url = "https://example.com/a.jpg", ext = "jpg", isOriginal = true),
+            ImageItem(index = 1, url = "https://example.com/b.jpg", ext = "jpg", isOriginal = true),
+        )
+        return NativeImageExtractor.buildDownloadRequests(images, "123", "x")
+    }
+
+    private fun adapterWithImageRunner(runner: FakeImageRunner): TideDlSchedulerAdapter {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        return TideDlSchedulerAdapter(
+            context = context,
+            scheduler = InMemoryQueueScheduler(store = store),
+            taskStore = store,
+            idMap = RoomTaskIdMap(db.legacyIdDao()),
+            taskDao = db.taskDao(),
+            downloader = FakeDownloaderV2,
+            gate = BackupRestoreGate(),
+            imageRunner = runner,
+        )
+    }
+
+    private suspend fun awaitStatus(taskId: String, expected: TaskStatus, timeoutMs: Long = 5000) {
+        withTimeout(timeoutMs) {
+            while (store.getById(taskId)?.status != expected) {
+                delay(50)
+            }
+        }
+    }
+
+    @Test
+    fun enqueueImageTaskRunsViaPumpAndCompletes() = runBlocking {
+        val runner = FakeImageRunner(
+            runResult = { task ->
+                ImageDownloadResult(
+                    taskId = task.id,
+                    completed = imageRequests().map {
+                        com.tidedl.core.image.CompletedImage(it, "/tmp/x/${it.fileName}", 100)
+                    },
+                    skippedDedup = emptyList(),
+                    failed = emptyList(),
+                    cancelled = false,
+                    outputDir = "/tmp/x",
+                )
+            },
+        )
+        val imageAdapter = adapterWithImageRunner(runner)
+        val task = imageTask()
+        val result = imageAdapter.enqueueImageTask(task, imageRequests())
+        assertTrue(result.isSuccess)
+        val stored = result.getOrNull()!!
+        awaitStatus(stored.id, TaskStatus.COMPLETED)
+        assertEquals("/tmp/x", store.getById(stored.id)?.outputPath)
+        assertEquals(listOf(stored.id), runner.libraryCalls)
+        assertEquals(1, runner.runCalls)
+    }
+
+    @Test
+    fun enqueueImageTaskDedupReturnsExisting() = runBlocking {
+        val runner = FakeImageRunner()
+        // 让第一次执行阻塞在运行中：第二次入队时任务仍为非终态，去重必命中。
+        runner.startedLatch = java.util.concurrent.CountDownLatch(1)
+        runner.releaseLatch = java.util.concurrent.CountDownLatch(1)
+        val imageAdapter = adapterWithImageRunner(runner)
+        val first = imageAdapter.enqueueImageTask(imageTask(), imageRequests()).getOrNull()!!
+        assertTrue(runner.startedLatch!!.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        val second = imageAdapter.enqueueImageTask(imageTask(), imageRequests()).getOrNull()!!
+        assertEquals(first.id, second.id)
+        assertEquals(1, store.getAll().size)
+        runner.releaseLatch!!.countDown()
+        awaitStatus(first.id, TaskStatus.COMPLETED)
+    }
+
+    @Test
+    fun enqueueImageTaskPartialFailureMarksFailedForRetry() = runBlocking {
+        val runner = FakeImageRunner(
+            runResult = { task ->
+                val requests = imageRequests()
+                ImageDownloadResult(
+                    taskId = task.id,
+                    completed = listOf(
+                        com.tidedl.core.image.CompletedImage(requests[0], "/tmp/x/001.jpg", 100),
+                    ),
+                    skippedDedup = emptyList(),
+                    failed = listOf(
+                        com.tidedl.core.image.FailedImage(
+                            requests[1],
+                            com.tidedl.core.engine.ErrorCode.NOT_FOUND,
+                            "图片不存在或已被删除",
+                        ),
+                    ),
+                    cancelled = false,
+                    outputDir = "/tmp/x",
+                )
+            },
+        )
+        val imageAdapter = adapterWithImageRunner(runner)
+        val task = imageAdapter.enqueueImageTask(imageTask(), imageRequests()).getOrNull()!!
+        awaitStatus(task.id, TaskStatus.FAILED)
+        assertTrue(runner.libraryCalls.isEmpty())
+        assertEquals(
+            "图片 1 张成功、1 张失败，可重试补下：图片不存在或已被删除",
+            store.getById(task.id)?.errorMessage,
+        )
+    }
+
+    @Test
+    fun cancelImageTaskStopsRunner() = runBlocking {
+        val runner = FakeImageRunner()
+        runner.startedLatch = java.util.concurrent.CountDownLatch(1)
+        runner.releaseLatch = java.util.concurrent.CountDownLatch(1)
+        val imageAdapter = adapterWithImageRunner(runner)
+        val task = imageAdapter.enqueueImageTask(imageTask(), imageRequests()).getOrNull()!!
+        // 等执行真正开始，再取消：取消应停执行器、Room 置 CANCELLED。
+        assertTrue(runner.startedLatch!!.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        val cancelled = imageAdapter.cancelTask(task.id)
+        assertTrue(cancelled.isSuccess)
+        assertEquals(listOf(task.id), runner.cancelCalls)
+        runner.releaseLatch!!.countDown()
+        awaitStatus(task.id, TaskStatus.CANCELLED)
+    }
+
+    @Test
+    fun pumpRebuildsImageRequestsAfterRestart() = runBlocking {
+        val runner = FakeImageRunner(rebuildResult = imageRequests())
+        val imageAdapter = adapterWithImageRunner(runner)
+        // 直接写库模拟重启后恢复：QUEUED 的图片任务、登记列表已丢。
+        val task = imageTask()
+        store.upsert(task)
+        imageAdapter.pump()
+        awaitStatus(task.id, TaskStatus.COMPLETED)
+        assertEquals(1, runner.runCalls)
     }
 }

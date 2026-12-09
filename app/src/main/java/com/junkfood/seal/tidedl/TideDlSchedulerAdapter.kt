@@ -22,9 +22,12 @@ import com.tidedl.core.queue.TaskIdMap
 import com.tidedl.core.queue.TaskStatus
 import com.tidedl.core.queue.TaskStore
 import com.junkfood.seal.tidedl.db.toDownloadTask
+import com.tidedl.core.image.NativeImageExtractor.ImageDownloadRequest
 import com.tidedl.core.router.MediaKind
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
@@ -46,7 +49,8 @@ import java.util.concurrent.ConcurrentHashMap
  *
  * 约定：
  * - pair 路径（UI 入队）的执行引擎恒为 YTDLP（经 V2 委托）；
- *   NATIVE_IMAGE 子任务在图片下载器落地前不入队，泵会跳过非 YTDLP 任务。
+ *   图片子任务经 [enqueueImageTask] 入队，泵走 OkHttp 图片执行器
+ *   （见 [runImageTask]），状态/进度/取消同样写 Room。
  * - 所有公开方法均为 suspend（内部 Room 同步调用），调用方须在协程里
  *   用（ViewModel 的 viewModelScope、rememberCoroutineScope、IO 作用域）。
  * - 泵用 [Mutex] 串行化，避免两个调用方同时 takeNext 导致并发超限。
@@ -59,10 +63,16 @@ class TideDlSchedulerAdapter(
     private val taskDao: com.junkfood.seal.tidedl.db.TaskDao,
     private val downloader: DownloaderV2,
     private val gate: BackupRestoreGate,
+    /** 图片执行器；为 null 时图片任务不入队、泵跳过（旧行为，便于测试）。 */
+    private val imageRunner: ImageTaskRunner? = null,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val pumpMutex = Mutex()
     private val pendingSealTasks = ConcurrentHashMap<String, TaskFactory.TaskWithState>()
+    /** 图片子任务的请求列表（入队时由 UI 传入；进程重启后丢失，泵按需重建）。 */
+    private val pendingImageRequests = ConcurrentHashMap<String, List<ImageDownloadRequest>>()
+    /** 在途图片下载的协程（取消/暂停/删除时中断；执行本身由 runner.cancel 停）。 */
+    private val activeImageJobs = ConcurrentHashMap<String, Job>()
 
     companion object {
         const val TAG = "TideDlSchedulerAdapter"
@@ -118,6 +128,32 @@ class TideDlSchedulerAdapter(
         return Result.success(stored)
     }
 
+    /** 图片子任务入队：去重 → Room upsert → 登记请求列表 → 泵。 */
+    suspend fun enqueueImageTask(
+        task: DownloadTask,
+        requests: List<ImageDownloadRequest>,
+    ): Result<DownloadTask> {
+        if (task.engine != EngineId.NATIVE_IMAGE) {
+            return Result.failure(IllegalArgumentException("enqueueImageTask 只接受 NATIVE_IMAGE 任务"))
+        }
+        if (imageRunner == null) {
+            return Result.failure(IllegalStateException("图片执行器未配置"))
+        }
+        val existing = findNonTerminal(task.normalizedUrl, task.engine)
+        if (existing != null) {
+            Log.i(TAG, "图片去重命中：${task.normalizedUrl} 已有任务 ${existing.id}（${existing.status}），跳过入队")
+            return Result.success(existing)
+        }
+        val enqueueResult = scheduler.enqueue(task)
+        if (enqueueResult.isFailure) {
+            return Result.failure(enqueueResult.exceptionOrNull()!!)
+        }
+        val stored = enqueueResult.getOrNull()!!
+        pendingImageRequests[stored.id] = requests
+        pump()
+        return Result.success(stored)
+    }
+
     /** 应用层去重预查（RoomSchema 缺口的兜底：NULL formatId / 无 outputDir 维度）。 */
     private fun findNonTerminal(normalizedUrl: String, engine: EngineId): DownloadTask? {
         return taskDao.findNonTerminalByUrl(normalizedUrl, engine.name)
@@ -125,12 +161,12 @@ class TideDlSchedulerAdapter(
     }
 
     /**
-     * 泵：按 maxConcurrent（3）把 QUEUED 任务交给 V2。
-     * - 先 peek 队首：非 YTDLP 任务不 take（避免 takeNext 已转为
-     *   DOWNLOADING 后无法合法回 QUEUED）；目前只有 YTDLP 会进队。
-     * - 取出后：挂起的 Seal Task 优先（刚入队的）；否则按 Room 任务重建
-     *   Seal Task（恢复/重启路径；仅支持 VIDEO/AUDIO，PLAYLIST 用
-     *   playlistIndex 重建，见 [buildSealTask]）。
+     * 泵：按 maxConcurrent（3）把 QUEUED 任务交给执行器。
+     * - 先 peek 队首：图片任务走 OkHttp 图片执行器（异步 Job，不阻塞泵；
+     *   takeNext 的 activeIds 记账与 V2 任务共享 3 并发预算）。
+     * - YTDLP 任务：取出后挂起的 Seal Task 优先（刚入队的）；否则按 Room
+     *   任务重建 Seal Task（恢复/重启路径；仅支持 VIDEO/AUDIO，PLAYLIST
+     *   用 playlistIndex 重建，见 [buildSealTask]）。
      * - 注册 id 映射（失败则任务置 FAILED，不进 V2）→ enqueue 到 V2。
      */
     suspend fun pump() {
@@ -138,9 +174,14 @@ class TideDlSchedulerAdapter(
             while (true) {
                 val head = taskStore.getByStatus(TaskStatus.QUEUED)
                     .minByOrNull { it.createdAtMillis } ?: break
-                if (head.engine != EngineId.YTDLP) {
-                    Log.w(TAG, "泵跳过非 YTDLP 任务 ${head.id}（${head.engine}，尚无执行器）")
-                    break
+                if (head.engine == EngineId.NATIVE_IMAGE) {
+                    if (imageRunner == null) {
+                        Log.w(TAG, "泵跳过图片任务 ${head.id}（图片执行器未配置）")
+                        break
+                    }
+                    val next = scheduler.takeNext() ?: break
+                    runImageTask(next)
+                    continue
                 }
                 val next = scheduler.takeNext() ?: break
                 val pending = pendingSealTasks.remove(next.id)
@@ -165,6 +206,86 @@ class TideDlSchedulerAdapter(
                 }
             }
         }
+    }
+
+    /**
+     * 图片子任务执行（异步 Job，不阻塞泵）。
+     *
+     * - 请求列表优先取入队时登记的；进程重启后登记已丢，改走重建
+     *   （重跑 yt-dlp dump + 提取；重建失败则任务 FAILED，提示重新下载）。
+     * - 进度经 scheduler.onProgress 写 Room（与 V2 任务同一事实来源）；
+     *   全部成功 → 入库 + COMPLETED；部分失败 → FAILED（已下的图按
+     *   文件去重跳过，重试只补失败的单项，不拖垮整组）；
+     *   取消/暂停时 Room 已先行改状态，这里按现状跳过结算，不复活终态。
+     */
+    private fun runImageTask(task: DownloadTask) {
+        val runner = imageRunner ?: return
+        val job = scope.launch {
+            val requests = pendingImageRequests.remove(task.id)
+                ?: runner.rebuildRequests(task)
+            if (requests.isNullOrEmpty()) {
+                Log.w(TAG, "图片任务无请求列表，重建失败：${task.id}")
+                scheduler.onTaskFinished(
+                    task.id,
+                    null,
+                    ErrorCode.UNKNOWN.name,
+                    "图片清单已丢失，请删除任务后重新下载",
+                )
+                return@launch
+            }
+            val result = try {
+                runner.run(task, requests) { progress ->
+                    val current = taskStore.getById(task.id)
+                    scheduler.onProgress(
+                        task.id,
+                        progress.downloadedBytes,
+                        progress.totalBytes,
+                        progress.fraction ?: (current?.progress ?: 0f),
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "图片任务执行异常：${task.id}", e)
+                scheduler.onTaskFinished(task.id, null, ErrorCode.UNKNOWN.name, "图片下载异常：${e.message ?: "未知错误"}")
+                return@launch
+            }
+            // 取消/暂停时 Room 已先行改状态：按现状跳过结算，不复活终态。
+            val current = taskStore.getById(task.id)
+            if (current?.status == TaskStatus.CANCELLED || current?.status == TaskStatus.PAUSED) {
+                Log.i(TAG, "图片任务 ${task.id} 已是 ${current.status}，跳过结算")
+                return@launch
+            }
+            when {
+                result.cancelled -> {
+                    if (current?.status == TaskStatus.DOWNLOADING) {
+                        scheduler.onTaskFinished(task.id, null, null, null)
+                    }
+                }
+                result.allSucceeded -> {
+                    runner.completeToLibrary(task, result)
+                    scheduler.onTaskFinished(task.id, result.outputDir, null, null)
+                }
+                else -> {
+                    scheduler.onTaskFinished(
+                        task.id,
+                        null,
+                        ErrorCode.UNKNOWN.name,
+                        "图片 ${result.completedCount} 张成功、${result.failedCount} 张失败，可重试补下" +
+                            (result.failed.firstOrNull()?.message?.let { "：$it" } ?: ""),
+                    )
+                }
+            }
+        }
+        activeImageJobs[task.id] = job
+        job.invokeOnCompletion { activeImageJobs.remove(task.id) }
+    }
+
+    /** 停掉在途图片下载（执行 + 协程）；无在途时为空操作。 */
+    private fun stopImageExecution(taskId: String) {
+        pendingImageRequests.remove(taskId)
+        imageRunner?.cancel(taskId)
+        activeImageJobs[taskId]?.cancel()
     }
 
     /** 按 Room 任务重建 Seal Task（恢复/重启路径）。 */
@@ -196,10 +317,11 @@ class TideDlSchedulerAdapter(
     // 暂停 / 恢复 / 取消 / 重试 / 删除（Room 先行，V2 随后）
     // ------------------------------------------------------------------
 
-    /** 暂停：Room 先 PAUSED（进度保留），再停 V2 执行。 */
+    /** 暂停：Room 先 PAUSED（进度保留），再停 V2 执行 / 图片下载。 */
     suspend fun pauseTask(taskId: String): Result<DownloadTask> {
         val result = scheduler.pause(taskId)
         if (result.isFailure) return result
+        stopImageExecution(taskId)
         idMap.lookupSealId(taskId)?.let { sealId ->
             runCatching { downloader.cancel(sealId) }
                 .onFailure { Log.w(TAG, "暂停时停 V2 失败：$taskId", it) }
@@ -215,11 +337,12 @@ class TideDlSchedulerAdapter(
         return result
     }
 
-    /** 取消：Room 先 CANCELLED（进度保留），再停 V2 执行、清进程。 */
+    /** 取消：Room 先 CANCELLED（进度保留），再停 V2 执行、清进程、停图片下载。 */
     suspend fun cancelTask(taskId: String): Result<DownloadTask> {
         val result = scheduler.cancel(taskId)
         if (result.isFailure) return result
         pendingSealTasks.remove(taskId)
+        stopImageExecution(taskId)
         idMap.lookupSealId(taskId)?.let { sealId ->
             runCatching { downloader.cancel(sealId) }
                 .onFailure { Log.w(TAG, "取消时停 V2 失败：$taskId", it) }
@@ -241,6 +364,7 @@ class TideDlSchedulerAdapter(
      */
     suspend fun removeTask(taskId: String): Boolean {
         pendingSealTasks.remove(taskId)
+        stopImageExecution(taskId)
         idMap.lookupSealId(taskId)?.let { sealId ->
             val sealTask = downloader.getTaskStateMap().keys.firstOrNull { it.id == sealId }
             if (sealTask != null) {
