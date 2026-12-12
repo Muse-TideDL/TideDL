@@ -28,6 +28,18 @@ val currentVersionCode = currentVersion.code.toInt()
 android {
     compileSdk = 35
 
+    signingConfigs {
+        // Fixed debug-only signing so cloud test builds can overlay-install.
+        // debug.keystore is committed to the repo by explicit owner approval;
+        // it is a debug key (public android/android convention), never for release.
+        create("tidedlDebug") {
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+            storeFile = rootProject.file("debug.keystore")
+            storePassword = "android"
+        }
+    }
+
     if (keystorePropertiesFile.exists()) {
         val keystoreProperties = Properties()
         keystoreProperties.load(FileInputStream(keystorePropertiesFile))
@@ -47,7 +59,7 @@ android {
         applicationId = "com.tidedl.app"
         minSdk = 24
         targetSdk = 35
-        versionCode = 1_000_110
+        versionCode = 1_000_120
         check(versionCode == currentVersionCode)
 
         versionName = baseVersionName
@@ -105,9 +117,7 @@ android {
             }
         }
         debug {
-            if (keystorePropertiesFile.exists()) {
-                signingConfig = signingConfigs.getByName("githubPublish")
-            }
+            signingConfig = signingConfigs.getByName("tidedlDebug")
             applicationIdSuffix = ".debug"
             versionNameSuffix = "-debug"
             resValue("string", "app_name", "TideDL Debug")
