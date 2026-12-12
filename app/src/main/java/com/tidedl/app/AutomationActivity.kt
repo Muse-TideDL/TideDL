@@ -6,7 +6,6 @@ import android.util.Log
 import com.tidedl.app.ui.page.downloadv2.configure.DownloadDialogViewModel
 import com.tidedl.app.util.DownloadUtil
 import com.tidedl.app.util.VideoClip
-import com.tidedl.app.util.makeToast
 import com.tidedl.core.queue.AutomationPolicy
 import org.koin.androidx.viewmodel.ext.android.getViewModel
 
@@ -50,7 +49,11 @@ class AutomationActivity : Activity() {
         when (val result = AutomationPolicy.parse(extras, System.currentTimeMillis())) {
             is AutomationPolicy.Result.Rejected -> {
                 Log.w(TAG, "自动化请求被拒绝：${result.reason}")
-                makeToast(getString(R.string.tidedl_automation_rejected, result.reason))
+                android.widget.Toast.makeText(
+                    applicationContext,
+                    getString(R.string.tidedl_automation_rejected, result.reason),
+                    android.widget.Toast.LENGTH_LONG,
+                ).show()
             }
             is AutomationPolicy.Result.Ok -> {
                 val request = result.request
