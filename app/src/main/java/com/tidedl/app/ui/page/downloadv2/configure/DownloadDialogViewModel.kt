@@ -696,7 +696,7 @@ class DownloadDialogViewModel(
                             ?.firstOrNull { it.engine == EngineId.NATIVE_IMAGE }
                         val adapter = schedulerAdapter
                         if (adapter != null && selection != null && subtask != null &&
-                            enqueueImageSubtask(adapter, selection, subtask)
+                            enqueueImageSubtask(adapter, selection, subtask, preferences.scheduledAtMillis)
                         ) {
                             FailedLinkStore.clearFor(route.normalizedUrl)
                             toastOnMain(R.string.tidedl_quick_queued)
@@ -716,7 +716,7 @@ class DownloadDialogViewModel(
                             val adapter = schedulerAdapter
                             if (!probeFailed && adapter != null && selection != null &&
                                 subtask != null &&
-                                enqueueImageSubtask(adapter, selection, subtask)
+                                enqueueImageSubtask(adapter, selection, subtask, preferences.scheduledAtMillis)
                             ) {
                                 FailedLinkStore.clearFor(route.normalizedUrl)
                             } else {
@@ -767,7 +767,7 @@ class DownloadDialogViewModel(
                                 val adapter = schedulerAdapter
                                 val ok = !probeFailed && adapter != null &&
                                     selection != null && subtask != null &&
-                                    enqueueImageSubtask(adapter, selection, subtask)
+                                    enqueueImageSubtask(adapter, selection, subtask, preferences.scheduledAtMillis)
                                 if (!ok) {
                                     recordFailedLink(
                                         url, route,
@@ -923,7 +923,9 @@ class DownloadDialogViewModel(
                     plan == ImageEntryPolicy.PresetPlan.DIRECT_IMAGE_ONLY
                 ) {
                     if (adapter != null && imageSubtask != null && selection != null) {
-                        val ok = enqueueImageSubtask(adapter, selection, imageSubtask)
+                        val ok = enqueueImageSubtask(
+                            adapter, selection, imageSubtask, preferences.scheduledAtMillis,
+                        )
                         if (ok) {
                             FailedLinkStore.clearFor(route.normalizedUrl)
                         } else {
@@ -1005,7 +1007,9 @@ class DownloadDialogViewModel(
                     // 混合帖：视频入队后图片子任务同组入队（预设已 probe，
                     // 不再因为没进格式页就丢图）。
                     if (imageSubtask != null && selection != null) {
-                        enqueueImageSubtask(adapter, selection, imageSubtask)
+                        enqueueImageSubtask(
+                            adapter, selection, imageSubtask, preferences.scheduledAtMillis,
+                        )
                     }
                 } else {
                     downloader.enqueue(Task(url = url, preferences = preferences))
@@ -1026,6 +1030,7 @@ class DownloadDialogViewModel(
         adapter: TideDlSchedulerAdapter,
         selection: SelectionState.FormatSelection?,
         imageSubtask: DownloadTask,
+        scheduledAtMillis: Long = 0L,
     ): Boolean {
         val preview = selection?.previewModel
         if (preview == null) {
@@ -1041,7 +1046,12 @@ class DownloadDialogViewModel(
             Log.i(TAG, "图片子任务无已选图片，跳过：${imageSubtask.normalizedUrl}")
             return false
         }
-        return adapter.enqueueImageTask(imageSubtask, requests)
+        val task = if (scheduledAtMillis > 0L) {
+            imageSubtask.copy(scheduledAtMillis = scheduledAtMillis)
+        } else {
+            imageSubtask
+        }
+        return adapter.enqueueImageTask(task, requests)
             .onFailure { Log.w(TAG, "图片子任务入队失败：${imageSubtask.normalizedUrl}", it) }
             .isSuccess
     }

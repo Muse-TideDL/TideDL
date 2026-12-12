@@ -109,6 +109,17 @@ data class DownloadTask(
     val audioQualityCode: Int? = null,
     val extractAudioOverride: Boolean? = null,
     val playlistSubdirOverride: Boolean? = null,
+    /**
+     * 第十轮定时/裁剪（DB v3 新增列，全部可空，旧任务行为不变）：
+     * - scheduledAtMillis：定时开始时刻；null/已到期 = 立即。调度泵
+     *   只放行到期任务，WorkManager 到点唤醒（见 SchedulePolicy）。
+     * - clipSections：裁剪区间编码（ClipPolicy.encode），暂停/重启
+     *   重建时恢复为 preferences.videoClips。
+     * - clipPrecise：精确裁剪（--force-keyframes-at-cuts 重编码）。
+     */
+    val scheduledAtMillis: Long? = null,
+    val clipSections: String? = null,
+    val clipPrecise: Boolean? = null,
     val createdAtMillis: Long = System.currentTimeMillis(),
     val updatedAtMillis: Long = System.currentTimeMillis(),
 ) {

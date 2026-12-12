@@ -21,7 +21,9 @@ import com.tidedl.core.queue.StateMapping
 import com.tidedl.core.queue.TaskIdMap
 import com.tidedl.core.queue.TaskStatus
 import com.tidedl.core.queue.TaskStore
+import com.tidedl.core.queue.ClipPolicy
 import com.tidedl.core.queue.DownloadCandidate
+import com.tidedl.core.queue.SchedulePolicy
 import com.tidedl.core.queue.DuplicateDecision
 import com.tidedl.core.queue.DuplicatePolicy
 import com.tidedl.core.queue.ExistingDownload
@@ -195,12 +197,38 @@ class TideDlSchedulerAdapter(
             // 暂停/继续/重启重建时恢复（格式页路径只传偏好不传任务字段）。
             val stem = sealTaskWithState.task.preferences.newTitle
                 .takeIf { it.isNotBlank() }
-            val withStem = if (stem != null && stored.customFileStem == null) {
-                stored.copy(customFileStem = stem).also { taskStore.upsert(it) }
+            // 第十轮：定时/裁剪从 Seal 偏好落到任务字段，暂停/重启
+            // 重建时恢复（格式页/配置页路径只传偏好不传任务字段）。
+            val prefs = sealTaskWithState.task.preferences
+            val merged = stored.copy(
+                customFileStem = if (stem != null && stored.customFileStem == null) {
+                    stem
+                } else {
+                    stored.customFileStem
+                },
+                scheduledAtMillis = stored.scheduledAtMillis
+                    ?: prefs.scheduledAtMillis.takeIf { it > 0L },
+                clipSections = stored.clipSections
+                    ?: prefs.videoClips.takeIf { it.isNotEmpty() }?.let { clips ->
+                        ClipPolicy.encode(
+                            clips.map {
+                                com.tidedl.core.queue.ClipSection(it.start, it.end)
+                            }
+                        )
+                    },
+                clipPrecise = stored.clipPrecise
+                    ?: prefs.clipPrecise.takeIf { prefs.videoClips.isNotEmpty() },
+            )
+            val withStem = if (merged != stored) {
+                merged.also { taskStore.upsert(it) }
             } else {
                 stored
             }
             pendingSealTasks[withStem.id] = sealTaskWithState
+            // 定时未到期：排 WorkManager 唤醒，泵门控不会提前启动。
+            if (!SchedulePolicy.isDue(withStem.scheduledAtMillis, System.currentTimeMillis())) {
+                ScheduledDownloadWorker.schedule(context, withStem.id, withStem.scheduledAtMillis)
+            }
             refreshQueueSnapshot(force = true)
             pump()
             Result.success(withStem)
@@ -230,6 +258,10 @@ class TideDlSchedulerAdapter(
             }
             val stored = enqueueResult.getOrNull()!!
             pendingImageRequests[stored.id] = requests
+            if (!SchedulePolicy.isDue(stored.scheduledAtMillis, System.currentTimeMillis())) {
+                ScheduledDownloadWorker.schedule(context, stored.id, stored.scheduledAtMillis)
+            }
+            refreshQueueSnapshot(force = true)
             pump()
             Result.success(stored)
         }
@@ -321,7 +353,10 @@ class TideDlSchedulerAdapter(
     suspend fun pump() = onIo {
         pumpMutex.withLock {
             while (true) {
+                // 第十轮：队首只看到期任务，未到期定时任务不堵队列。
+                val now = System.currentTimeMillis()
                 val head = taskStore.getByStatus(TaskStatus.QUEUED)
+                    .filter { SchedulePolicy.isDue(it.scheduledAtMillis, now) }
                     .minByOrNull { it.createdAtMillis } ?: break
                 if (head.engine == EngineId.NATIVE_IMAGE) {
                     if (imageRunner == null) {
@@ -508,6 +543,12 @@ class TideDlSchedulerAdapter(
             subdirectoryPlaylistTitle = task.playlistSubdirOverride
                 ?: global.subdirectoryPlaylistTitle,
             downloadPlaylist = task.type == MediaKind.PLAYLIST || global.downloadPlaylist,
+            // 第十轮裁剪恢复；定时已到期才会被泵放行，重建不再带定时。
+            videoClips = ClipPolicy.decode(task.clipSections).map {
+                com.tidedl.app.util.VideoClip(it.startSec, it.endSec)
+            },
+            clipPrecise = task.clipPrecise ?: false,
+            scheduledAtMillis = 0L,
         )
         val type = when (task.type) {
             MediaKind.PLAYLIST -> Task.TypeInfo.Playlist(task.playlistIndex ?: 0)
@@ -552,6 +593,8 @@ class TideDlSchedulerAdapter(
     /** 恢复：Room PAUSED→QUEUED，再泵（重建 Seal Task 交给 V2）。 */
     suspend fun resumeTask(taskId: String): Result<DownloadTask> = onIo {
         resultOrFailure {
+            // 手动继续 = 立即开始，清掉定时（否则继续后还要等到点）。
+            clearScheduleInternal(taskId)
             val result = scheduler.resume(taskId)
             if (result.isFailure) return@resultOrFailure result
             pump()
@@ -565,6 +608,7 @@ class TideDlSchedulerAdapter(
             val result = scheduler.cancel(taskId)
             if (result.isFailure) return@resultOrFailure result
             pendingSealTasks.remove(taskId)
+            ScheduledDownloadWorker.cancel(context, taskId)
             stopImageExecution(taskId)
             idMap.lookupSealId(taskId)?.let { sealId ->
                 runCatching { downloader.cancel(sealId) }
@@ -577,6 +621,7 @@ class TideDlSchedulerAdapter(
     /** 重试：Room FAILED→QUEUED（retryCount+1），再泵。 */
     suspend fun retryTask(taskId: String): Result<DownloadTask> = onIo {
         resultOrFailure {
+            clearScheduleInternal(taskId)
             val result = scheduler.retry(taskId)
             if (result.isFailure) return@resultOrFailure result
             pump()
@@ -591,6 +636,7 @@ class TideDlSchedulerAdapter(
     suspend fun removeTask(taskId: String): Boolean = onIo {
         try {
             pendingSealTasks.remove(taskId)
+            ScheduledDownloadWorker.cancel(context, taskId)
             stopImageExecution(taskId)
             idMap.lookupSealId(taskId)?.let { sealId ->
                 val sealTask = downloader.getTaskStateMap().keys.firstOrNull { it.id == sealId }
@@ -730,6 +776,14 @@ class TideDlSchedulerAdapter(
                 TAG,
                 "断点恢复：重新入队 ${report.requeuedIds.size}，保持暂停 ${report.keptPausedIds.size}，保持失败 ${report.keptFailedIds.size}",
             )
+            // 第十轮：未到期定时任务重启后重排 WorkManager 唤醒
+            // （WorkManager 本身持久化，这里幂等补排防厂商清理）。
+            taskStore.getByStatus(TaskStatus.QUEUED)
+                .filter { !SchedulePolicy.isDue(it.scheduledAtMillis, System.currentTimeMillis()) }
+                .forEach {
+                    ScheduledDownloadWorker.schedule(context, it.id, it.scheduledAtMillis)
+                }
+            refreshQueueSnapshot(force = true)
             pump()
             report
         } catch (e: CancellationException) {
@@ -835,6 +889,56 @@ class TideDlSchedulerAdapter(
         }
 
     // ------------------------------------------------------------------
+    // 第十轮定时管理（列表可见可改期/取消/立即开始）
+    // ------------------------------------------------------------------
+
+    private fun clearScheduleInternal(taskId: String) {
+        val task = taskStore.getById(taskId) ?: return
+        if (task.scheduledAtMillis != null) {
+            taskStore.upsert(task.copy(scheduledAtMillis = null))
+        }
+        ScheduledDownloadWorker.cancel(context, taskId)
+    }
+
+    /** 改期/设定时：仅排队/暂停任务可改；校验口径见 SchedulePolicy。 */
+    suspend fun scheduleTask(taskId: String, scheduledAtMillis: Long): Result<DownloadTask> = onIo {
+        resultOrFailure {
+            SchedulePolicy.validate(scheduledAtMillis, System.currentTimeMillis())?.let {
+                return@resultOrFailure Result.failure(IllegalArgumentException(it))
+            }
+            val task = taskStore.getById(taskId)
+                ?: return@resultOrFailure Result.failure(NoSuchElementException("任务不存在"))
+            if (task.status != TaskStatus.QUEUED && task.status != TaskStatus.PAUSED) {
+                return@resultOrFailure Result.failure(
+                    IllegalStateException("只有排队/暂停任务可设定时")
+                )
+            }
+            // 暂停任务设定时：回到 QUEUED 等到点（暂停语义让位于定时）。
+            val updated = task.copy(
+                scheduledAtMillis = scheduledAtMillis,
+                status = TaskStatus.QUEUED,
+            )
+            taskStore.upsert(updated)
+            ScheduledDownloadWorker.schedule(context, taskId, scheduledAtMillis)
+            refreshQueueSnapshot(force = true)
+            Result.success(updated)
+        }
+    }
+
+    /** 取消定时并立即开始（清定时 + 泵放行）。 */
+    suspend fun startScheduledNow(taskId: String): Result<DownloadTask> = onIo {
+        resultOrFailure {
+            val task = taskStore.getById(taskId)
+                ?: return@resultOrFailure Result.failure(NoSuchElementException("任务不存在"))
+            clearScheduleInternal(taskId)
+            val updated = taskStore.getById(taskId) ?: task
+            refreshQueueSnapshot(force = true)
+            pump()
+            Result.success(updated)
+        }
+    }
+
+    // ------------------------------------------------------------------
     // 回退开关（M1_INTEGRATION.md §9：关掉即回 stage-0）
     // ------------------------------------------------------------------
 
@@ -885,6 +989,9 @@ class TideDlSchedulerAdapter(
         postId: String?,
         hasInfo: Boolean,
         customFileStem: String? = null,
+        scheduledAtMillis: Long? = null,
+        clipSections: String? = null,
+        clipPrecise: Boolean? = null,
     ): DownloadTask {
         val kind = when {
             route.kind == MediaKind.PLAYLIST -> MediaKind.PLAYLIST
@@ -905,6 +1012,9 @@ class TideDlSchedulerAdapter(
             selectedFormatId = selectedFormatId?.ifBlank { null },
             hasInfo = hasInfo,
             customFileStem = customFileStem?.ifBlank { null },
+            scheduledAtMillis = scheduledAtMillis?.takeIf { it > 0L },
+            clipSections = clipSections?.ifBlank { null },
+            clipPrecise = clipPrecise,
         )
     }
 

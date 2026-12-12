@@ -59,7 +59,7 @@ android {
         applicationId = "com.tidedl.app"
         minSdk = 24
         targetSdk = 35
-        versionCode = 1_000_180
+        versionCode = 1_000_190
         check(versionCode == currentVersionCode)
 
         versionName = baseVersionName
@@ -191,6 +191,8 @@ dependencies {
 
     implementation(libs.room.runtime)
     implementation(libs.room.ktx)
+    // TideDL 第十轮定时下载：WorkManager 到点唤醒（第三批订阅监控地基）。
+    implementation(libs.work.runtime.ktx)
     ksp(libs.room.compiler)
 
     implementation(libs.okhttp)

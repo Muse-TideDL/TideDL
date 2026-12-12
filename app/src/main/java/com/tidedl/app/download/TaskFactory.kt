@@ -24,6 +24,8 @@ object TaskFactory {
         newTitle: String,
         selectedSubtitles: List<String>,
         selectedAutoCaptions: List<String>,
+        scheduledAtMillis: Long = 0L,
+        clipPrecise: Boolean = false,
     ): TaskWithState {
         val fileSize =
             formatList.fold(.0) { acc, format ->
@@ -54,6 +56,8 @@ object TaskFactory {
                         newTitle = newTitle,
                         mergeAudioStream = mergeAudioStream,
                         extractAudio = extractAudio || audioOnly,
+                        scheduledAtMillis = scheduledAtMillis,
+                        clipPrecise = clipPrecise,
                     )
                 }
                 .run {

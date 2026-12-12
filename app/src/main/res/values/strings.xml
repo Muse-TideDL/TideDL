@@ -569,4 +569,20 @@
     <string name="tidedl_rename_sanitized">Illegal characters (such as /) will be replaced with _</string>
     <string name="tidedl_rename_image_note">Rename applies to the video file only; image folders keep the post title</string>
     <string name="tidedl_image_task">Image download</string>
+    <string name="tidedl_schedule">Schedule (optional)</string>
+    <string name="tidedl_schedule_now">Now</string>
+    <string name="tidedl_schedule_15m">In 15 min</string>
+    <string name="tidedl_schedule_1h">In 1 hour</string>
+    <string name="tidedl_schedule_tonight">Tonight 23:00</string>
+    <string name="tidedl_schedule_tomorrow">Tomorrow 08:00</string>
+    <string name="tidedl_schedule_hint">Task waits in the queue and starts automatically; killing the app or rebooting does not lose it. Battery saver may delay the start</string>
+    <string name="tidedl_scheduled_at">Scheduled for %1$s</string>
+    <string name="tidedl_schedule_start_now">Start now</string>
+    <string name="tidedl_schedule_change">Reschedule</string>
+    <string name="tidedl_clip">Clip range (optional)</string>
+    <string name="tidedl_clip_hint">e.g. 0:30-1:00, multiple ranges separated by commas. Fast clip cuts at keyframes, start may be a few seconds early</string>
+    <string name="tidedl_clip_invalid">Invalid clip range — use start-end, end must be after start</string>
+    <string name="tidedl_clip_precise">Precise clip (re-encode, slower)</string>
+    <string name="tidedl_clip_precise_desc">Exact to the frame via ffmpeg re-encoding; uses more time and battery</string>
+    <string name="tidedl_automation_rejected">Automation request rejected: %1$s</string>
 </resources>

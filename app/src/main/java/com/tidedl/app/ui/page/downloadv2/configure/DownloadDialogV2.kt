@@ -106,6 +106,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.tidedl.core.naming.RenamePolicy
+import com.tidedl.core.queue.ClipPolicy
 import com.tidedl.core.engine.EngineId
 import com.tidedl.core.router.MediaKind
 import com.tidedl.core.image.ImageEntryPolicy
@@ -952,6 +953,13 @@ private fun ConfigurePage(
     // 填了只影响该任务（preferences.newTitle），不改全局模板。
     // 快速下载不强制改名，填了则同样生效。
     var renameStem by remember(config, url) { mutableStateOf("") }
+    // 第十轮定时/裁剪（可选，默认立即/不裁剪，主流程不多一步）：
+    // scheduleChoice: 0 立即 / 1 15分钟 / 2 1小时 / 3 今晚23:00 / 4 明天08:00。
+    var scheduleChoice by remember(config, url) { mutableStateOf(0) }
+    var clipInput by remember(config, url) { mutableStateOf("") }
+    var clipPrecise by remember(config, url) { mutableStateOf(false) }
+    val clipSections = remember(clipInput) { ClipPolicy.parseSections(clipInput) }
+    val clipValid = clipSections != null
     var showTemplateSelectionDialog by remember { mutableStateOf(false) }
     var showTemplateCreatorDialog by remember { mutableStateOf(false) }
     var showTemplateEditorDialog by remember { mutableStateOf(false) }
@@ -1015,6 +1023,72 @@ private fun ConfigurePage(
                         }
                     },
                 )
+            }
+            if (selectedType != Command && selectedType != Playlist) {
+                DrawerSheetSubtitle(text = stringResource(R.string.tidedl_schedule))
+                Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
+                    listOf(
+                        R.string.tidedl_schedule_now,
+                        R.string.tidedl_schedule_15m,
+                        R.string.tidedl_schedule_1h,
+                        R.string.tidedl_schedule_tonight,
+                        R.string.tidedl_schedule_tomorrow,
+                    ).forEachIndexed { index, labelRes ->
+                        VideoFilterChip(
+                            selected = scheduleChoice == index,
+                            onClick = { scheduleChoice = index },
+                            label = stringResource(labelRes),
+                        )
+                    }
+                }
+                if (scheduleChoice != 0) {
+                    Text(
+                        text = stringResource(R.string.tidedl_schedule_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                }
+                if (selectedType == Video || selectedType == Audio) {
+                    OutlinedTextField(
+                        modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+                        value = clipInput,
+                        onValueChange = { clipInput = it },
+                        singleLine = true,
+                        isError = !clipValid,
+                        label = { Text(stringResource(R.string.tidedl_clip)) },
+                        supportingText = {
+                            Text(
+                                stringResource(
+                                    if (clipValid) R.string.tidedl_clip_hint
+                                    else R.string.tidedl_clip_invalid
+                                )
+                            )
+                        },
+                    )
+                    if (clipInput.isNotBlank() && clipValid) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(R.string.tidedl_clip_precise),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                                Text(
+                                    text = stringResource(R.string.tidedl_clip_precise_desc),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Checkbox(
+                                checked = clipPrecise,
+                                onCheckedChange = { clipPrecise = it },
+                            )
+                        }
+                    }
+                }
             }
             Column(modifier = Modifier.animateContentSize()) {
                 if (selectedType != Command) {
@@ -1113,7 +1187,7 @@ private fun ConfigurePage(
 
         ActionButtons(
             modifier = Modifier.padding(horizontal = 20.dp),
-            canProceed = canProceed,
+            canProceed = canProceed && clipValid,
             selectedType = selectedType,
             useFormatSelection = useFormatSelection,
             onCancel = { onActionPost(Action.HideSheet) },
@@ -1132,6 +1206,11 @@ private fun ConfigurePage(
                             preferences = preferences.copy(
                                 extractAudio = selectedType == Audio,
                                 newTitle = renameEffective,
+                                scheduledAtMillis = scheduleChoiceToMillis(scheduleChoice),
+                                videoClips = (clipSections ?: emptyList()).map {
+                                    com.tidedl.app.util.VideoClip(it.startSec, it.endSec)
+                                },
+                                clipPrecise = clipPrecise,
                             ),
                             imageOnly = selectedType == Image,
                         )
@@ -1143,6 +1222,11 @@ private fun ConfigurePage(
                             preferences = preferences.copy(
                                 extractAudio = selectedType == Audio,
                                 newTitle = renameEffective,
+                                scheduledAtMillis = scheduleChoiceToMillis(scheduleChoice),
+                                videoClips = (clipSections ?: emptyList()).map {
+                                    com.tidedl.app.util.VideoClip(it.startSec, it.endSec)
+                                },
+                                clipPrecise = clipPrecise,
                             ),
                             imageOnly = selectedType == Image,
                         )
@@ -1692,5 +1776,39 @@ private fun ActionButtons(
                 }
             }
         }
+    }
+}
+
+
+/**
+ * 第十轮定时选项 → 绝对时刻（本地时区）。今晚 23:00 已过则顺延明晚；
+ * 明天 08:00 恒为次日。0 = 立即（返回 0）。
+ */
+private fun scheduleChoiceToMillis(choice: Int): Long {
+    val now = System.currentTimeMillis()
+    return when (choice) {
+        1 -> now + 15 * 60_000L
+        2 -> now + 60 * 60_000L
+        3 -> {
+            val cal = java.util.Calendar.getInstance().apply {
+                set(java.util.Calendar.HOUR_OF_DAY, 23)
+                set(java.util.Calendar.MINUTE, 0)
+                set(java.util.Calendar.SECOND, 0)
+                set(java.util.Calendar.MILLISECOND, 0)
+                if (timeInMillis <= now) add(java.util.Calendar.DAY_OF_YEAR, 1)
+            }
+            cal.timeInMillis
+        }
+        4 -> {
+            val cal = java.util.Calendar.getInstance().apply {
+                add(java.util.Calendar.DAY_OF_YEAR, 1)
+                set(java.util.Calendar.HOUR_OF_DAY, 8)
+                set(java.util.Calendar.MINUTE, 0)
+                set(java.util.Calendar.SECOND, 0)
+                set(java.util.Calendar.MILLISECOND, 0)
+            }
+            cal.timeInMillis
+        }
+        else -> 0L
     }
 }

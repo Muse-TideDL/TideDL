@@ -117,7 +117,10 @@ class InMemoryQueueScheduler(
 
     override fun takeNext(): DownloadTask? {
         if (activeIds.size >= maxConcurrent) return null
+        // 第十轮定时门控：只取到期任务；未到期定时任务不堵后面的到期任务。
+        val now = nowMillis()
         val next = store.getByStatus(TaskStatus.QUEUED)
+            .filter { SchedulePolicy.isDue(it.scheduledAtMillis, now) }
             .sortedBy { it.createdAtMillis }
             .firstOrNull() ?: return null
         val started = TaskStateMachine.transition(next, TaskStatus.DOWNLOADING).getOrNull()

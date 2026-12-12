@@ -103,6 +103,10 @@ data class DownloadTaskEntity(
     val audioQualityCode: Int?,
     val extractAudioOverride: Boolean?,
     val playlistSubdirOverride: Boolean?,
+    // 第十轮定时/裁剪，DB v3 新增列。
+    val scheduledAtMillis: Long?,
+    val clipSections: String?,
+    val clipPrecise: Boolean?,
     val createdAtMillis: Long,
     val updatedAtMillis: Long,
 )
@@ -157,6 +161,9 @@ fun DownloadTask.toEntity(): DownloadTaskEntity = DownloadTaskEntity(
     audioQualityCode = audioQualityCode,
     extractAudioOverride = extractAudioOverride,
     playlistSubdirOverride = playlistSubdirOverride,
+    scheduledAtMillis = scheduledAtMillis,
+    clipSections = clipSections,
+    clipPrecise = clipPrecise,
     createdAtMillis = createdAtMillis,
     updatedAtMillis = updatedAtMillis,
 )
@@ -197,6 +204,9 @@ fun DownloadTaskEntity.toDownloadTask(): DownloadTask = DownloadTask(
     audioQualityCode = audioQualityCode,
     extractAudioOverride = extractAudioOverride,
     playlistSubdirOverride = playlistSubdirOverride,
+    scheduledAtMillis = scheduledAtMillis,
+    clipSections = clipSections,
+    clipPrecise = clipPrecise,
     createdAtMillis = createdAtMillis,
     updatedAtMillis = updatedAtMillis,
 )
@@ -316,7 +326,7 @@ interface LegacyIdDao {
 
 @Database(
     entities = [DownloadTaskEntity::class, LegacyIdMapEntity::class],
-    version = 2,
+    version = 3,
     exportSchema = true,
 )
 @TypeConverters(TideDlConverters::class)
@@ -338,6 +348,19 @@ val TIDEDL_MIGRATION_1_2 = object : Migration(1, 2) {
         db.execSQL("ALTER TABLE download_tasks ADD COLUMN audioQualityCode INTEGER")
         db.execSQL("ALTER TABLE download_tasks ADD COLUMN extractAudioOverride INTEGER")
         db.execSQL("ALTER TABLE download_tasks ADD COLUMN playlistSubdirOverride INTEGER")
+    }
+}
+
+/**
+ * v2 → v3（第十轮）：download_tasks 加定时/裁剪列
+ * （scheduledAtMillis/clipSections/clipPrecise），全部可空，
+ * 旧任务读出为 null = 立即下载、不裁剪，行为不变。
+ */
+val TIDEDL_MIGRATION_2_3 = object : Migration(2, 3) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE download_tasks ADD COLUMN scheduledAtMillis INTEGER")
+        db.execSQL("ALTER TABLE download_tasks ADD COLUMN clipSections TEXT")
+        db.execSQL("ALTER TABLE download_tasks ADD COLUMN clipPrecise INTEGER")
     }
 }
 

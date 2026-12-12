@@ -13,6 +13,7 @@ import com.tidedl.core.preview.PreviewModelTest
 import com.tidedl.core.probe.ProbeCacheTest
 import com.tidedl.core.queue.BackupMigrationTest
 import com.tidedl.core.queue.Batch2PolicyTest
+import com.tidedl.core.queue.Batch2bPolicyTest
 import com.tidedl.core.queue.DownloadGuardsTest
 import com.tidedl.core.queue.BackupRestoreGateTest
 import com.tidedl.core.queue.RoomSchemaTest
@@ -52,6 +53,7 @@ fun main() {
         DownloadGuardsTest.runAll(),
         Batch1bPolicyTest.runAll(),
         Batch2PolicyTest.runAll(),
+        Batch2bPolicyTest.runAll(),
     )
     var totalPassed = 0
     var totalFailed = 0

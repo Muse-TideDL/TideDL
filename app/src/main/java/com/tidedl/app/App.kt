@@ -128,6 +128,7 @@ class App : Application() {
                             "tidedl_database",
                         ).addMigrations(
                             com.tidedl.app.tidedl.db.TIDEDL_MIGRATION_1_2,
+                            com.tidedl.app.tidedl.db.TIDEDL_MIGRATION_2_3,
                         ).build()
                     }
                     single { get<TideDlDatabase>().taskDao() }

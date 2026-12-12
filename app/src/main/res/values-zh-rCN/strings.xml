@@ -559,4 +559,20 @@
     <string name="tidedl_rename_sanitized">非法字符（如 /）会被替换为 _</string>
     <string name="tidedl_rename_image_note">改名只影响视频主文件；图片目录仍用帖子标题</string>
     <string name="tidedl_image_task">图片下载</string>
+    <string name="tidedl_schedule">定时开始（可选）</string>
+    <string name="tidedl_schedule_now">立即</string>
+    <string name="tidedl_schedule_15m">15 分钟后</string>
+    <string name="tidedl_schedule_1h">1 小时后</string>
+    <string name="tidedl_schedule_tonight">今晚 23:00</string>
+    <string name="tidedl_schedule_tomorrow">明天 08:00</string>
+    <string name="tidedl_schedule_hint">任务在队列里等待、到点自动开始；杀应用或重启不丢。省电策略可能让开始稍有延迟</string>
+    <string name="tidedl_scheduled_at">已定时 %1$s 开始</string>
+    <string name="tidedl_schedule_start_now">立即开始</string>
+    <string name="tidedl_schedule_change">改时间</string>
+    <string name="tidedl_clip">裁剪时间段（可选）</string>
+    <string name="tidedl_clip_hint">如 0:30-1:00，多段逗号分隔。快速裁剪按关键帧切，起点可能提前数秒</string>
+    <string name="tidedl_clip_invalid">裁剪时间段不对——用 开始-结束，结束必须晚于开始</string>
+    <string name="tidedl_clip_precise">精确裁剪（重编码，较慢）</string>
+    <string name="tidedl_clip_precise_desc">ffmpeg 重编码精确到帧，更耗时耗电</string>
+    <string name="tidedl_automation_rejected">自动化请求被拒绝：%1$s</string>
 </resources>

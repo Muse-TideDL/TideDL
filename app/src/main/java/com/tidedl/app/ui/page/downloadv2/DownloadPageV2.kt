@@ -296,6 +296,25 @@ fun DownloadPageV2(
                 }
             }
         },
+        onScheduleAction = { task, atMillis ->
+            val adapter = schedulerAdapter
+            if (adapter != null) {
+                scope.launch(Dispatchers.IO) {
+                    val ok = runCatching {
+                        if (atMillis == null) {
+                            adapter.startScheduledNow(task.id).isSuccess
+                        } else {
+                            adapter.scheduleTask(task.id, atMillis).isSuccess
+                        }
+                    }.getOrDefault(false)
+                    if (!ok) {
+                        withContext(Dispatchers.Main) {
+                            context.makeToast(R.string.tidedl_task_action_failed)
+                        }
+                    }
+                }
+            }
+        },
         downloadCallback = {
             view.slightHapticFeedback()
             dialogViewModel.postAction(Action.ShowSheet())
@@ -483,6 +502,7 @@ fun DownloadPageImplV2(
     queueSnapshot: List<TideDlSchedulerAdapter.QueueSnapshotItem> = emptyList(),
     roomStatusBySealId: Map<String, TaskStatus> = emptyMap(),
     onQueueAction: (DownloadTask, QueueActionPolicy.SwipeAction) -> Unit = { _, _ -> },
+    onScheduleAction: (DownloadTask, Long?) -> Unit = { _, _ -> },
     onActionPost: (Task, UiAction) -> Unit,
 ) {
     var activeFilter by remember { mutableStateOf(Filter.All) }
@@ -647,6 +667,7 @@ fun DownloadPageImplV2(
                         item(span = { GridItemSpan(maxLineSpan) }) {
                             QueueTasksSection(
                                 items = queueItems,
+                                onScheduleAction = onScheduleAction,
                                 onAction = { task, action ->
                                     when (action) {
                                         QueueActionPolicy.SwipeAction.PAUSE -> {
@@ -950,6 +971,7 @@ private fun QueueSwipeBox(
 @Composable
 private fun QueueTasksSection(
     items: List<TideDlSchedulerAdapter.QueueSnapshotItem>,
+    onScheduleAction: (DownloadTask, Long?) -> Unit = { _, _ -> },
     onAction: (DownloadTask, QueueActionPolicy.SwipeAction) -> Unit,
 ) {
     Column(modifier = Modifier.fillMaxWidth().padding(bottom = 20.dp)) {
@@ -1042,6 +1064,42 @@ private fun QueueTasksSection(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(top = 4.dp),
                         )
+                        val scheduledAt = task.scheduledAtMillis
+                        if (scheduledAt != null &&
+                            scheduledAt > System.currentTimeMillis() &&
+                            (task.status == TaskStatus.QUEUED ||
+                                task.status == TaskStatus.PAUSED)
+                        ) {
+                            val timeText = java.text.SimpleDateFormat(
+                                "MM-dd HH:mm", java.util.Locale.getDefault(),
+                            ).format(java.util.Date(scheduledAt))
+                            Text(
+                                text = stringResource(R.string.tidedl_scheduled_at, timeText),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(top = 4.dp),
+                            )
+                            Row(modifier = Modifier.padding(top = 4.dp)) {
+                                androidx.compose.material3.TextButton(
+                                    onClick = { onScheduleAction(task, null) },
+                                ) {
+                                    Text(stringResource(R.string.tidedl_schedule_start_now))
+                                }
+                                androidx.compose.material3.TextButton(
+                                    onClick = {
+                                        onScheduleAction(
+                                            task,
+                                            System.currentTimeMillis() + 60 * 60_000L,
+                                        )
+                                    },
+                                ) {
+                                    Text(
+                                        stringResource(R.string.tidedl_schedule_change) +
+                                            " · " + stringResource(R.string.tidedl_schedule_1h)
+                                    )
+                                }
+                            }
+                        }
                         if (task.errorMessage != null && task.status == TaskStatus.FAILED) {
                             Text(
                                 text = task.errorMessage!!,

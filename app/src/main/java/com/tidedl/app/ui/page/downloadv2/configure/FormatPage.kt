@@ -135,6 +135,8 @@ private data class FormatConfig(
     val newTitle: String,
     val selectedSubtitles: List<String>,
     val selectedAutoCaptions: List<String>,
+    val scheduledAtMillis: Long = 0L,
+    val clipPrecise: Boolean = false,
 )
 
 @Composable
@@ -193,6 +195,8 @@ fun FormatPage(
                 newTitle = newTitle,
                 selectedSubtitles = selectedSubtitles,
                 selectedAutoCaptions = selectedAutoCaptions,
+                scheduledAtMillis = scheduledAtMillis,
+                clipPrecise = clipPrecise,
             )
             // TideDL 参数对照自动化（格式页路径）：与预设路径一致，入队前生成
             // yt-dlp 参数并做不变量校验、记日志；只对照、不执行、不阻塞入队。
@@ -454,6 +458,9 @@ private fun FormatPageImpl(
     var showSubtitleSelectionDialog by remember { mutableStateOf(false) }
 
     var videoClipDuration by remember { mutableStateOf(videoDurationRange) }
+    // 第十轮：精确裁剪开关 + 定时 chips（默认立即/快速裁剪）。
+    var clipPrecise by remember { mutableStateOf(false) }
+    var scheduleChoice by remember { mutableStateOf(0) }
     var videoTitle by remember { mutableStateOf("") }
 
     val suggestedSubtitleMap: Map<String, List<SubtitleFormat>> =
@@ -530,6 +537,12 @@ private fun FormatPageImpl(
                                 newTitle = videoTitle,
                                 selectedSubtitles = selectedSubtitles,
                                 selectedAutoCaptions = selectedAutoCaptions,
+                                scheduledAtMillis = when (scheduleChoice) {
+                                    1 -> System.currentTimeMillis() + 15 * 60_000L
+                                    2 -> System.currentTimeMillis() + 60 * 60_000L
+                                    else -> 0L
+                                },
+                                clipPrecise = clipPrecise && isClippingVideo,
                             )
                         )
                     },
@@ -603,6 +616,55 @@ private fun FormatPageImpl(
                                 onDurationClick = { showVideoClipDialog = true },
                             )
                             androidx.compose.material3.HorizontalDivider()
+                        }
+                    }
+
+                    AnimatedVisibility(visible = isClippingVideo) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth()
+                                .padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(R.string.tidedl_clip_precise),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                                Text(
+                                    text = stringResource(R.string.tidedl_clip_precise_desc),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            androidx.compose.material3.Checkbox(
+                                checked = clipPrecise,
+                                onCheckedChange = { clipPrecise = it },
+                            )
+                        }
+                    }
+                    Column(modifier = Modifier.padding(horizontal = 8.dp)) {
+                        Text(
+                            text = stringResource(R.string.tidedl_schedule),
+                            style = MaterialTheme.typography.labelMedium,
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth()
+                                .androidx.compose.foundation.horizontalScroll(
+                                    androidx.compose.foundation.rememberScrollState()
+                                )
+                        ) {
+                            listOf(
+                                R.string.tidedl_schedule_now,
+                                R.string.tidedl_schedule_15m,
+                                R.string.tidedl_schedule_1h,
+                            ).forEachIndexed { index, labelRes ->
+                                VideoFilterChip(
+                                    selected = scheduleChoice == index,
+                                    onClick = { scheduleChoice = index },
+                                    label = stringResource(labelRes),
+                                )
+                            }
                         }
                     }
 

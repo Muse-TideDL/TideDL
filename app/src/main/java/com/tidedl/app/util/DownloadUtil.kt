@@ -397,6 +397,10 @@ object DownloadUtil {
         val forceIpv4: Boolean,
         val mergeAudioStream: Boolean,
         val mergeToMkv: Boolean,
+        // 第十轮每任务定时/精确裁剪（默认即时/快速裁剪；旧序列化数据
+        // 缺字段时用默认值，兼容 MMKV 备份恢复）。
+        val scheduledAtMillis: Long = 0L,
+        val clipPrecise: Boolean = false,
     ) {
         companion object {
             val EMPTY =
@@ -889,6 +893,12 @@ object DownloadUtil {
                                 "--download-sections",
                                 "*%d-%d".format(locale = Locale.US, it.start, it.end),
                             )
+                        }
+                        if (videoClips.isNotEmpty() && clipPrecise) {
+                            // 精确裁剪：ffmpeg 在裁剪点重编码，起止精确到帧，
+                            // 代价是慢且耗电；默认快速裁剪按关键帧切，
+                            // 起点可能提前数秒（界面已明示）。
+                            addOption("--force-keyframes-at-cuts")
                         }
                         if (newTitle.isNotEmpty()) {
                             // 改名执行层再清理一次（防旧偏好/直传带 / 等
