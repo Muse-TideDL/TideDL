@@ -605,6 +605,47 @@ fun OutputTemplateDialog(
                     }
                 }
 
+                // 第八轮：文件名实时预览（长中文标题示例，字节截断口径与下载一致）。
+                val previewTemplate = when (selectedItem) {
+                    1 -> DownloadUtil.OUTPUT_TEMPLATE_DEFAULT
+                    2 -> DownloadUtil.OUTPUT_TEMPLATE_ID
+                    else -> editingTemplate
+                }
+                val preview = remember(previewTemplate) {
+                    com.tidedl.core.naming.FilenamePreview.render(previewTemplate)
+                }
+                Text(
+                    text = stringResource(id = R.string.tidedl_filename_preview),
+                    modifier = Modifier.padding(horizontal = 24.dp).padding(top = 12.dp),
+                    style = MaterialTheme.typography.titleSmall,
+                )
+                Text(
+                    text = stringResource(
+                        id = R.string.tidedl_filename_preview_desc,
+                        preview.renderedPath,
+                        preview.fileNameBytes,
+                    ),
+                    modifier = Modifier.padding(horizontal = 24.dp).padding(top = 4.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                if (preview.overLimit) {
+                    Text(
+                        text = stringResource(id = R.string.tidedl_filename_preview_over),
+                        modifier = Modifier.padding(horizontal = 24.dp).padding(top = 4.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                } else if (preview.truncated) {
+                    Text(
+                        text = stringResource(
+                            id = R.string.tidedl_filename_preview_truncated
+                        ),
+                        modifier = Modifier.padding(horizontal = 24.dp).padding(top = 4.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
                 LinkButton(
                     link = ytdlpOutputTemplateReference,
                     modifier = Modifier.padding(horizontal = 16.dp),

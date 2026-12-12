@@ -1,5 +1,6 @@
 package com.tidedl.core
 
+import com.tidedl.core.backup.Batch1bPolicyTest
 import com.tidedl.core.integration.SealShellBridgeTest
 import com.tidedl.core.cookie.CookieStoreTest
 import com.tidedl.core.engine.EngineArgsTest
@@ -48,6 +49,7 @@ fun main() {
         ImageEntryPolicyTest.runAll(),
         ProbeCacheTest.runAll(),
         DownloadGuardsTest.runAll(),
+        Batch1bPolicyTest.runAll(),
     )
     var totalPassed = 0
     var totalFailed = 0

@@ -1,6 +1,8 @@
 package com.tidedl.app.tidedl
 
 import android.util.Log
+import com.tidedl.app.util.PRIVATE_MODE
+import com.tidedl.app.util.PreferenceUtil.getBoolean
 import com.tidedl.core.queue.FailedLinkPolicy
 import com.tidedl.core.queue.FailedLinkRecord
 import com.tencent.mmkv.MMKV
@@ -60,6 +62,11 @@ object FailedLinkStore {
         source: String = "download",
     ) {
         if (url.isBlank()) return
+        // 第八轮无痕模式：开启后不记失败链接（与不记历史同口径）。
+        if (!com.tidedl.core.update.IncognitoPolicy.shouldRecordFailedLink(
+                PRIVATE_MODE.getBoolean()
+            )
+        ) return
         ensureLoaded()
         val record = FailedLinkRecord(
             url = FailedLinkPolicy.sanitizeUrl(url),
@@ -86,6 +93,13 @@ object FailedLinkStore {
         ensureLoaded()
         if (_linksFlow.value.none { it.normalizedUrl == normalizedUrl }) return
         persist(FailedLinkPolicy.remove(_linksFlow.value, normalizedUrl))
+    }
+
+    /** 第八轮备份恢复：整表替换为合并后的列表（合并逻辑在 core）。 */
+    @Synchronized
+    fun replaceAll(list: List<FailedLinkRecord>) {
+        ensureLoaded()
+        persist(list)
     }
 
     private fun persist(list: List<FailedLinkRecord>) {

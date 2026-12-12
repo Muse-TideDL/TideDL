@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.BugReport
+import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.EnergySavingsLeaf
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Info
@@ -214,6 +215,15 @@ fun SettingsPage(onNavigateBack: () -> Unit, onNavigateTo: (String) -> Unit) {
                     icon = Icons.Rounded.BugReport,
                 ) {
                     onNavigateTo(Route.TROUBLESHOOTING)
+                }
+            }
+            item {
+                SettingItem(
+                    title = stringResource(id = R.string.tidedl_backup_restore),
+                    description = stringResource(id = R.string.tidedl_backup_restore_desc),
+                    icon = Icons.Rounded.Backup,
+                ) {
+                    onNavigateTo(Route.BACKUP)
                 }
             }
             item {

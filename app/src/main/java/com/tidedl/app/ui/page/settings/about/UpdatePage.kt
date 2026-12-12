@@ -43,15 +43,21 @@ import com.tidedl.app.ui.component.PreferenceSingleChoiceItem
 import com.tidedl.app.ui.component.PreferenceSubtitle
 import com.tidedl.app.ui.component.PreferenceSwitchWithContainer
 import com.tidedl.app.ui.page.UpdateDialog
+import com.tidedl.app.util.APP_UPDATE_LAST_CHECK
 import com.tidedl.app.util.AUTO_UPDATE
 import com.tidedl.app.util.PRE_RELEASE
 import com.tidedl.app.util.PreferenceUtil
+import com.tidedl.app.util.PreferenceUtil.getLong
+import com.tidedl.app.util.PreferenceUtil.getString
 import com.tidedl.app.util.PreferenceUtil.updateBoolean
 import com.tidedl.app.util.PreferenceUtil.updateInt
+import com.tidedl.app.util.PreferenceUtil.updateLong
 import com.tidedl.app.util.STABLE
 import com.tidedl.app.util.ToastUtil
 import com.tidedl.app.util.UPDATE_CHANNEL
 import com.tidedl.app.util.UpdateUtil
+import com.tidedl.app.util.YT_DLP_UPDATE_TIME
+import com.tidedl.app.util.YT_DLP_VERSION
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -94,6 +100,73 @@ fun UpdatePage(onNavigateBack: () -> Unit) {
                     ) {
                         autoUpdate = !autoUpdate
                         AUTO_UPDATE.updateBoolean(autoUpdate)
+                    }
+                }
+                item {
+                    // 第八轮：版本信息与检查状态一目了然，只提示不自更新。
+                    var ytdlpVersion by remember { mutableStateOf(YT_DLP_VERSION.getString()) }
+                    var lastChecked by remember {
+                        mutableStateOf(APP_UPDATE_LAST_CHECK.getLong())
+                    }
+                    var checkingYtdlp by remember { mutableStateOf(false) }
+                    val lastCheckedText = if (lastChecked <= 0L) {
+                        stringResource(R.string.tidedl_never_checked)
+                    } else {
+                        stringResource(
+                            R.string.tidedl_last_checked,
+                            java.text.SimpleDateFormat(
+                                "yyyy-MM-dd HH:mm", java.util.Locale.US
+                            ).format(java.util.Date(lastChecked)),
+                        )
+                    }
+                    PreferenceInfo(
+                        modifier = Modifier.padding(horizontal = 4.dp),
+                        text = buildString {
+                            append(stringResource(R.string.tidedl_current_version))
+                            append(": ")
+                            append(App.packageInfo.versionName ?: "-")
+                            append("\n")
+                            append(stringResource(R.string.tidedl_ytdlp_version_label))
+                            append(": ")
+                            append(ytdlpVersion.ifBlank { UpdateUtil.BUNDLED_YT_DLP_VERSION })
+                            append("\n")
+                            append(lastCheckedText)
+                            append("\n")
+                            append(stringResource(R.string.tidedl_update_hint))
+                        },
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.End,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        ProgressIndicatorButton(
+                            modifier = Modifier.padding(horizontal = 24.dp)
+                                .padding(bottom = 12.dp),
+                            text = stringResource(R.string.tidedl_check_ytdlp_now),
+                            icon = Icons.Outlined.Update,
+                            isLoading = checkingYtdlp,
+                        ) {
+                            if (!checkingYtdlp) scope.launch {
+                                checkingYtdlp = true
+                                runCatching {
+                                    withContext(Dispatchers.IO) {
+                                        UpdateUtil.updateYtDlp()
+                                    }
+                                    ytdlpVersion = YT_DLP_VERSION.getString()
+                                    lastChecked = System.currentTimeMillis()
+                                    APP_UPDATE_LAST_CHECK.updateLong(lastChecked)
+                                    ToastUtil.makeToastSuspend(
+                                        context.getString(R.string.yt_dlp_up_to_date) +
+                                            " (${ytdlpVersion})"
+                                    )
+                                }.onFailure {
+                                    ToastUtil.makeToastSuspend(
+                                        context.getString(R.string.yt_dlp_update_fail)
+                                    )
+                                }
+                                checkingYtdlp = false
+                            }
+                        }
                     }
                 }
                 item {
@@ -142,6 +215,9 @@ fun UpdatePage(onNavigateBack: () -> Unit) {
                                 scope.launch {
                                     runCatching {
                                             isLoading = true
+                                            APP_UPDATE_LAST_CHECK.updateLong(
+                                                System.currentTimeMillis()
+                                            )
                                             withContext(Dispatchers.IO) {
                                                 UpdateUtil.checkForUpdate()?.let {
                                                     release = it

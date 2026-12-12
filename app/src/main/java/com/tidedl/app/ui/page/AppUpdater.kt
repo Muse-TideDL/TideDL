@@ -17,7 +17,13 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import com.tidedl.app.R
+import com.tidedl.app.util.APP_UPDATE_LAST_CHECK
+import com.tidedl.app.util.APP_UPDATE_NOTIFIED_VERSION
 import com.tidedl.app.util.PreferenceUtil
+import com.tidedl.app.util.PreferenceUtil.getLong
+import com.tidedl.app.util.PreferenceUtil.getString
+import com.tidedl.app.util.PreferenceUtil.updateLong
+import com.tidedl.app.util.PreferenceUtil.updateString
 import com.tidedl.app.util.ToastUtil
 import com.tidedl.app.util.UpdateUtil
 import kotlinx.coroutines.Dispatchers
@@ -64,11 +70,28 @@ fun AppUpdater() {
             !PreferenceUtil.isNetworkAvailableForDownload() || !PreferenceUtil.isAutoUpdateEnabled()
         )
             return@LaunchedEffect
+        // 第八轮：自动检查 24 小时节流，同一新版只提醒一次，不骚扰。
+        val now = System.currentTimeMillis()
+        if (!com.tidedl.core.update.UpdateCheckPolicy.shouldAutoCheck(
+                APP_UPDATE_LAST_CHECK.getLong(), now
+            )
+        ) {
+            return@LaunchedEffect
+        }
         withContext(Dispatchers.IO) {
             runCatching {
-                    UpdateUtil.checkForUpdate()?.let {
-                        release = it
-                        showUpdateDialog = true
+                    APP_UPDATE_LAST_CHECK.updateLong(now)
+                    UpdateUtil.checkForUpdate()?.let { found ->
+                        val latest = found.name ?: found.tagName ?: ""
+                        val current = com.tidedl.app.App.packageInfo.versionName ?: ""
+                        if (com.tidedl.core.update.UpdateCheckPolicy.shouldNotify(
+                                current, latest, APP_UPDATE_NOTIFIED_VERSION.getString()
+                            )
+                        ) {
+                            APP_UPDATE_NOTIFIED_VERSION.updateString(latest)
+                            release = found
+                            showUpdateDialog = true
+                        }
                     }
                 }
                 .onFailure { it.printStackTrace() }

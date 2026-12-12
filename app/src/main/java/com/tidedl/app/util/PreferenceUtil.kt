@@ -116,6 +116,10 @@ const val YT_DLP_UPDATE_CHANNEL = "yt-dlp_update_channel"
 const val YT_DLP_UPDATE_TIME = "yt-dlp_last_update"
 const val YT_DLP_UPDATE_INTERVAL = "yt-dlp_update_interval"
 
+// 第八轮：app 更新检查节流与已提醒版本（只提示不自更新、不重复骚扰）。
+const val APP_UPDATE_LAST_CHECK = "app_update_last_check"
+const val APP_UPDATE_NOTIFIED_VERSION = "app_update_notified_version"
+
 private const val INTERVAL_DAY = 86_400_000L
 private const val INTERVAL_WEEK = 86_400_000L * 7
 private const val INTERVAL_MONTH = 86_400_000L * 30
@@ -312,7 +316,8 @@ object PreferenceUtil {
     fun isAutoUpdateEnabled(): Boolean {
         return when {
             isFDroidBuild() -> false
-            isDebugBuild() -> false
+            // 第八轮：更新只提示、不静默自更新，测试包（debug）也允许
+            // 检查提示；是否开启仍由用户开关决定。
             else -> AUTO_UPDATE.getBoolean()
         }
     }
@@ -456,6 +461,80 @@ object PreferenceUtil {
     fun getSavedLinks(): Set<String> = kv.decodeStringSet(SAVED_LINKS) ?: emptySet()
 
     fun updateSavedLinks(links: Set<String>) = kv.encode(SAVED_LINKS, links)
+
+    /**
+     * 第八轮全量备份：导出白名单设置（core FullBackupPolicy 定口径）。
+     * 只导出用户显式存过或有默认值的键的当前生效值；目录路径、代理、
+     * 任务列表等敏感/设备相关键不在白名单内，绝不进备份文件。
+     */
+    data class SettingsSnapshot(
+        val booleans: Map<String, Boolean>,
+        val ints: Map<String, Int>,
+        val longs: Map<String, Long>,
+        val strings: Map<String, String>,
+    )
+
+    fun exportSettings(): SettingsSnapshot {
+        val booleans = com.tidedl.core.backup.FullBackupPolicy.BOOLEAN_KEYS
+            .associateWith { key ->
+                when (key) {
+                    DYNAMIC_COLOR -> AppSettingsStateFlow.value.isDynamicColorEnabled
+                    HIGH_CONTRAST ->
+                        AppSettingsStateFlow.value.darkTheme.isHighContrastModeEnabled
+                    else -> key.getBoolean()
+                }
+            }
+        val ints = com.tidedl.core.backup.FullBackupPolicy.INT_KEYS.associateWith { key ->
+            when (key) {
+                THEME_COLOR -> AppSettingsStateFlow.value.seedColor
+                PALETTE_STYLE -> AppSettingsStateFlow.value.paletteStyleIndex
+                DARK_THEME_VALUE -> AppSettingsStateFlow.value.darkTheme.darkThemeValue
+                else -> key.getInt()
+            }
+        }
+        val longs = com.tidedl.core.backup.FullBackupPolicy.LONG_KEYS
+            .associateWith { it.getLong() }
+        val strings = com.tidedl.core.backup.FullBackupPolicy.STRING_KEYS
+            .associateWith { it.getString() }
+        return SettingsSnapshot(
+            booleans = com.tidedl.core.backup.FullBackupPolicy.filterBooleans(booleans),
+            ints = com.tidedl.core.backup.FullBackupPolicy.filterInts(ints),
+            longs = com.tidedl.core.backup.FullBackupPolicy.filterLongs(longs),
+            strings = com.tidedl.core.backup.FullBackupPolicy.filterStrings(strings),
+        )
+    }
+
+    /**
+     * 导入设置：再次过白名单过滤（备份文件不可信），逐项写入 MMKV，
+     * 主题相关键同步刷新 AppSettingsStateFlow 立即生效。返回实际写入条数。
+     */
+    fun importSettings(snapshot: SettingsSnapshot): Int {
+        val booleans = com.tidedl.core.backup.FullBackupPolicy.filterBooleans(snapshot.booleans)
+        val ints = com.tidedl.core.backup.FullBackupPolicy.filterInts(snapshot.ints)
+        val longs = com.tidedl.core.backup.FullBackupPolicy.filterLongs(snapshot.longs)
+        val strings = com.tidedl.core.backup.FullBackupPolicy.filterStrings(snapshot.strings)
+        booleans.forEach { (key, value) -> kv.encode(key, value) }
+        ints.forEach { (key, value) -> kv.encode(key, value) }
+        longs.forEach { (key, value) -> kv.encode(key, value) }
+        strings.forEach { (key, value) -> kv.encode(key, value) }
+        // 主题三件套刷新内存态，否则要重启才生效。
+        val current = AppSettingsStateFlow.value
+        mutableAppSettingsStateFlow.update {
+            it.copy(
+                darkTheme = DarkThemePreference(
+                    darkThemeValue = ints[DARK_THEME_VALUE]
+                        ?: current.darkTheme.darkThemeValue,
+                    isHighContrastModeEnabled = booleans[HIGH_CONTRAST]
+                        ?: current.darkTheme.isHighContrastModeEnabled,
+                ),
+                isDynamicColorEnabled = booleans[DYNAMIC_COLOR]
+                    ?: current.isDynamicColorEnabled,
+                seedColor = ints[THEME_COLOR] ?: current.seedColor,
+                paletteStyleIndex = ints[PALETTE_STYLE] ?: current.paletteStyleIndex,
+            )
+        }
+        return booleans.size + ints.size + longs.size + strings.size
+    }
 
     private const val TAG = "PreferenceUtil"
 }

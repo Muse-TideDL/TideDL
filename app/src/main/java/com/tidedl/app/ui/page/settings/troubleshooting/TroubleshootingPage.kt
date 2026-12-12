@@ -172,6 +172,55 @@ fun TroubleShootingPage(
             }
             item { PreferenceSubtitle(text = stringResource(R.string.download_directory)) }
             item {
+                // 第八轮：临时文件清理（只清 tmp 目录残留分片，不动下载文件）。
+                var tempSizeText by remember { mutableStateOf<String?>(null) }
+                var cleaning by remember { mutableStateOf(false) }
+                fun tempDirs() = listOf(
+                    com.tidedl.app.util.FileUtil.getExternalTempDir(),
+                    with(com.tidedl.app.util.FileUtil) { context.getInternalTempDir() },
+                )
+                fun refreshSize() {
+                    scope.launch(Dispatchers.IO) {
+                        val bytes = tempDirs().sumOf { dir ->
+                            dir.walkTopDown().filter { it.isFile }
+                                .sumOf { it.length() }
+                        }
+                        tempSizeText = when {
+                            bytes <= 0L -> context.getString(R.string.tidedl_temp_none)
+                            bytes < 1024L * 1024 -> "${bytes / 1024} KB"
+                            else -> String.format(
+                                java.util.Locale.US, "%.1f MB", bytes / 1048576.0
+                            )
+                        }
+                    }
+                }
+                androidx.compose.runtime.LaunchedEffect(Unit) { refreshSize() }
+                PreferenceItem(
+                    title = stringResource(R.string.tidedl_temp_cleanup),
+                    description = stringResource(
+                        R.string.tidedl_temp_cleanup_desc, tempSizeText ?: "…"
+                    ),
+                    icon = Icons.Outlined.Settings,
+                    enabled = !cleaning,
+                    onClick = {
+                        cleaning = true
+                        scope.launch(Dispatchers.IO) {
+                            var count = 0
+                            tempDirs().forEach { dir ->
+                                count += com.tidedl.app.util.FileUtil.clearTempFiles(dir)
+                            }
+                            withContext(Dispatchers.Main) {
+                                context.makeToast(
+                                    context.getString(R.string.tidedl_temp_cleaned, count)
+                                )
+                            }
+                            cleaning = false
+                            refreshSize()
+                        }
+                    },
+                )
+            }
+            item {
                 var restrictFilenames by RESTRICT_FILENAMES.booleanState
                 PreferenceSwitch(
                     title = stringResource(id = R.string.restrict_filenames),

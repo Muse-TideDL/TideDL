@@ -696,6 +696,17 @@ private fun FailedLinksSection(
                             modifier = Modifier.padding(top = 4.dp),
                         )
                     }
+                    if (com.tidedl.core.cookie.CookieHealth.looksLikeLoginFailure(
+                            record.reason
+                        )
+                    ) {
+                        Text(
+                            text = stringResource(R.string.tidedl_cookie_relogin_hint),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.padding(top = 4.dp),
+                        )
+                    }
                     Row(
                         modifier = Modifier.padding(top = 10.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),

@@ -63,6 +63,7 @@ import com.tidedl.app.ui.page.settings.network.CookieProfilePage
 import com.tidedl.app.ui.page.settings.network.CookiesViewModel
 import com.tidedl.app.ui.page.settings.network.NetworkPreferences
 import com.tidedl.app.ui.page.settings.network.WebViewPage
+import com.tidedl.app.ui.page.settings.backup.BackupPage
 import com.tidedl.app.ui.page.settings.troubleshooting.TroubleShootingPage
 import com.tidedl.app.ui.page.videolist.VideoListPage
 import kotlinx.coroutines.launch
@@ -265,5 +266,6 @@ fun NavGraphBuilder.settingsGraph(
         animatedComposable(Route.TROUBLESHOOTING) {
             TroubleShootingPage(onNavigateTo = onNavigateTo, onBack = onNavigateBack)
         }
+        animatedComposable(Route.BACKUP) { BackupPage(onNavigateBack = onNavigateBack) }
     }
 }

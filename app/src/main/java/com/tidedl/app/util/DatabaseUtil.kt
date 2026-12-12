@@ -96,9 +96,16 @@ object DatabaseUtil {
             if (types.contains(BackupType.CommandTemplate)) {
                 if (templates != null) {
                     val templateList = getTemplateList()
+                    // 第八轮修复：旧代码误用 templateList.filterNot{templateList.contains}
+                    // 恒为空，模板导入实际从未生效。按名称+内容去重。
                     dao.importTemplates(
-                        templateList
-                            .filterNot { templateList.contains(it) }
+                        templates
+                            .filterNot { incoming ->
+                                templateList.any {
+                                    it.name == incoming.name &&
+                                        it.template == incoming.template
+                                }
+                            }
                             .map { it.copy(id = 0) }
                             .also { cnt += it.size }
                     )
@@ -109,7 +116,9 @@ object DatabaseUtil {
                 if (shortcuts != null) {
                     dao.insertAllShortcuts(
                         shortcuts
-                            .filterNot { shortcutList.contains(it) }
+                            .filterNot { incoming ->
+                                shortcutList.any { it.option == incoming.option }
+                            }
                             .map { it.copy(id = 0) }
                             .also { cnt += it.size }
                     )

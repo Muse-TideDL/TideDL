@@ -7,6 +7,8 @@ import com.tidedl.app.App
 import com.tidedl.app.database.objects.DownloadedVideoInfo
 import com.tidedl.app.util.DatabaseUtil
 import com.tidedl.app.util.DownloadUtil
+import com.tidedl.app.util.PRIVATE_MODE
+import com.tidedl.app.util.PreferenceUtil.getBoolean
 import com.tidedl.core.cookie.CookieVault
 import com.tidedl.core.engine.DownloadOptions
 import com.tidedl.core.engine.ProgressListener
@@ -49,8 +51,7 @@ interface ImageTaskRunner {
  *   泄露给无关 CDN；直链/CDN 图片通常不需要 Cookie）。
  * - 入库：完成后每张图写一条 [DownloadedVideoInfo]（按路径去重，
  *   与视频历史同一张表）+ MediaScanner 扫文件进系统相册；
- *   privateMode 概念只属于视频下载路径，图片执行器不设该分支
- *   （图片任务本身不走 DownloadUtil 的 privateMode）。
+ *   第八轮起无痕模式（privateMode）同样覆盖图片：不入库、文件照常保存。
  *
  * 明确不做的事：不引入 gallery-dl；不读 WebView 私有 Cookie 库；
  * 不代理（Preferences 的代理设置只用于 yt-dlp 路径，图片暂不支持代理，
@@ -143,8 +144,14 @@ class TideDlImageExecutor(
                 extractor = task.siteId ?: "Unknown",
             )
         }
-        // insertInfo 按路径去重（insertInfoDistinctByPath），重复入库无害。
-        DatabaseUtil.insertInfo(*infos.toTypedArray())
+        // 第八轮无痕模式：开启后图片也不记历史（文件照常保存+媒体扫描）。
+        if (com.tidedl.core.update.IncognitoPolicy.shouldRecordHistory(
+                PRIVATE_MODE.getBoolean()
+            )
+        ) {
+            // insertInfo 按路径去重（insertInfoDistinctByPath），重复入库无害。
+            DatabaseUtil.insertInfo(*infos.toTypedArray())
+        }
         MediaScannerConnection.scanFile(context, paths.toTypedArray(), null, null)
         Log.i(TAG, "图片任务入库：${task.id} ${paths.size} 张 → ${result.outputDir}")
     }

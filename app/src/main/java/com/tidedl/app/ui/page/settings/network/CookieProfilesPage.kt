@@ -236,11 +236,55 @@ fun CookieProfilePage(
                     },
                 )
             }
+            // 第八轮：老旧/过期档案横幅提醒（只看保存时间元数据）。
+            val nowMillis = System.currentTimeMillis()
+            val staleProfiles = cookies.filter {
+                com.tidedl.core.cookie.CookieHealth.needsReloginHint(
+                    com.tidedl.core.cookie.CookieHealth.assess(it, nowMillis)
+                )
+            }
+            if (staleProfiles.isNotEmpty()) {
+                item {
+                    PreferenceItemVariant(
+                        modifier = Modifier.padding(vertical = 4.dp),
+                        title = stringResource(id = R.string.tidedl_cookie_stale_banner),
+                        description = staleProfiles.joinToString(", ") {
+                            it.label ?: it.siteKey
+                        },
+                        onClick = {},
+                    )
+                }
+            }
             itemsIndexed(cookies) { _, item ->
+                val health = com.tidedl.core.cookie.CookieHealth.assess(item, nowMillis)
+                val healthText = stringResource(
+                    id = when (health) {
+                        com.tidedl.core.cookie.CookieHealth.Status.FRESH ->
+                            R.string.tidedl_cookie_fresh
+                        com.tidedl.core.cookie.CookieHealth.Status.AGING ->
+                            R.string.tidedl_cookie_aging
+                        com.tidedl.core.cookie.CookieHealth.Status.STALE ->
+                            R.string.tidedl_cookie_stale
+                        com.tidedl.core.cookie.CookieHealth.Status.EXPIRED ->
+                            R.string.tidedl_cookie_expired
+                        com.tidedl.core.cookie.CookieHealth.Status.CLEARED ->
+                            R.string.tidedl_cookie_cleared
+                    }
+                )
                 PreferenceItemVariant(
                     modifier = Modifier.padding(vertical = 4.dp),
                     title = item.label ?: item.siteKey,
-                    description = item.label?.let { item.siteKey },
+                    description = listOfNotNull(
+                        item.label?.let { item.siteKey },
+                        stringResource(
+                            id = R.string.tidedl_cookie_saved_days,
+                            com.tidedl.core.cookie.CookieHealth.ageDays(
+                                item.createdAtMillis, nowMillis
+                            ),
+                            item.cookieCount,
+                        ),
+                        healthText,
+                    ).joinToString(" · "),
                     onClick = {
                         cookiesViewModel.setEditingProfile(item)
                         showEditDialog = true
