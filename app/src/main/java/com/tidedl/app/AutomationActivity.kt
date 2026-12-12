@@ -1,6 +1,6 @@
 package com.tidedl.app
 
-import android.app.Activity
+import androidx.activity.ComponentActivity
 import android.os.Bundle
 import android.util.Log
 import com.tidedl.app.ui.page.downloadv2.configure.DownloadDialogViewModel
@@ -33,7 +33,7 @@ private const val TAG = "AutomationActivity"
  *   -n com.tidedl.app.debug/com.tidedl.app.AutomationActivity \
  *   --es url "https://x.com/example/status/123" --es mode quick
  */
-class AutomationActivity : Activity() {
+class AutomationActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         App.startService()
