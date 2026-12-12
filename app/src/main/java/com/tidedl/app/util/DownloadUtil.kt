@@ -29,6 +29,7 @@ import com.tidedl.app.util.PreferenceUtil.getBoolean
 import com.tidedl.app.util.PreferenceUtil.getInt
 import com.tidedl.app.util.PreferenceUtil.getString
 import com.tidedl.app.util.PreferenceUtil.updateBoolean
+import com.tidedl.core.naming.FilenameBudget
 import com.tidedl.core.router.LinkRouter
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLException
@@ -87,7 +88,15 @@ object DownloadUtil {
     }
 
 
-    const val BASENAME = "%(title).200B"
+    /**
+     * 标题字节预算 140B（第四轮修复）：旧值 200B 只截标题本身，
+     * 拼上 ` [id]`、yt-dlp 格式后缀 `.fhls-audio-128000-Audio.mp4` 与
+     * 分片后缀 `.part-Frag10.part` 后达 267 字节，超过 255 字节文件名
+     * 上限（Errno 36）。140B 后事故用例总长 207 字节。自定义模板在
+     * 下载执行前另过 [FilenameBudget.guardOutputTemplate] 兜底，
+     * 旧版已存入偏好的 .200B 模板也会被压到预算内。
+     */
+    const val BASENAME = "%(title).140B"
 
     const val EXTENSION = ".%(ext)s"
 
@@ -102,11 +111,11 @@ object DownloadUtil {
     private const val OUTPUT_TEMPLATE_CLIPS = "$BASENAME [$CLIP_TIMESTAMP]$EXTENSION"
 
     private const val OUTPUT_TEMPLATE_CHAPTERS =
-        "chapter:$BASENAME/%(section_number)d - %(section_title).200B$EXTENSION"
+        "chapter:$BASENAME/%(section_number)d - %(section_title).140B$EXTENSION"
 
     private const val OUTPUT_TEMPLATE_SPLIT = "$BASENAME/$OUTPUT_TEMPLATE_DEFAULT"
 
-    private const val PLAYLIST_TITLE_SUBDIRECTORY_PREFIX = "%(playlist)s/"
+    private const val PLAYLIST_TITLE_SUBDIRECTORY_PREFIX = "%(playlist).150B/"
 
     private const val CROP_ARTWORK_COMMAND =
         """--ppa "ffmpeg: -c:v mjpeg -vf crop=\"'if(gt(ih,iw),iw,ih)':'if(gt(iw,ih),ih,iw)'\"""""
@@ -823,7 +832,7 @@ object DownloadUtil {
                                 OUTPUT_TEMPLATE_CLIPS
                             }
 
-                        addOption("-o", outputBuilder.append(output).toString())
+                        addOption("-o", FilenameBudget.guardOutputTemplate(outputBuilder.append(output).toString()))
 
                         for (s in request.buildCommand()) Log.d(TAG, s)
                     }

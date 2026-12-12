@@ -14,8 +14,10 @@ package com.tidedl.core.naming
  * 安全规则：
  * - 非法字符（Windows / Android 通用禁集 `\/:*?"<>|` 与控制字符）→ `_`。
  * - 段首尾的空格与 `.` 去掉（Windows 会静默截断尾点，易丢文件）。
- * - 单个路径段（目录名/文件名不含扩展名）最长 [MAX_SEGMENT_CHARS] 字符，
- *   截断时保留扩展名；标题含 emoji 时按字符截断，不按字节，避免半个字符。
+ * - 单个路径段（目录名/文件名不含扩展名）最长
+ *   [FilenameBudget.MAX_SEGMENT_BYTES] **字节**（第四轮修复：100 字符的
+ *   中文段有 300 字节，同样会撞 255 字节上限），截断时保留扩展名，
+ *   且不劈开多字节字符/代理对。
  * - 标题/作者为空时用占位（"未知标题"/"未知作者"），不生成空目录名。
  */
 object NamingTemplate {
@@ -25,8 +27,8 @@ object NamingTemplate {
     const val GALLERY_TEMPLATE = "{site}/{author}/{postId}/{indexPadded}.{ext}"
     const val PLAYLIST_TEMPLATE = "{author}/{title}/{indexPadded} {itemTitle}.{ext}"
 
-    /** 单个路径段最长字符数；超过则截断并加 "…"。 */
-    const val MAX_SEGMENT_CHARS = 100
+    /** 单个路径段最长字节数；超过则截断并加 "…"。见 [FilenameBudget]。 */
+    const val MAX_SEGMENT_BYTES = FilenameBudget.MAX_SEGMENT_BYTES
 
     /** 占位符 → 值的映射键。调用方按需提供，缺失的键渲染为空（再清理）。 */
     data class Vars(
@@ -64,10 +66,10 @@ object NamingTemplate {
         return cleaned
     }
 
-    /** 截断单个路径段到 [MAX_SEGMENT_CHARS] 字符，截断处加 "…"。 */
-    fun truncateSegment(segment: String, maxChars: Int = MAX_SEGMENT_CHARS): String {
-        if (segment.length <= maxChars) return segment
-        return segment.take(maxChars - 1) + "…"
+    /** 截断单个路径段到 [maxBytes] 字节（UTF-8），截断处加 "…"（占 3 字节）。 */
+    fun truncateSegment(segment: String, maxBytes: Int = MAX_SEGMENT_BYTES): String {
+        if (FilenameBudget.utf8Bytes(segment) <= maxBytes) return segment
+        return FilenameBudget.truncateUtf8(segment, maxBytes - 3) + "…"
     }
 
     /** 把 "20261206" / "2026/12/06" 统一成 "2026-12-06"；已是该格式则原样返回。 */

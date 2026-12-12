@@ -5,6 +5,7 @@ import com.tidedl.core.cookie.CookieStoreTest
 import com.tidedl.core.engine.EngineArgsTest
 import com.tidedl.core.image.ImageDownloaderTest
 import com.tidedl.core.image.NativeImageExtractorTest
+import com.tidedl.core.naming.FilenameBudgetTest
 import com.tidedl.core.naming.NamingTemplateTest
 import com.tidedl.core.preview.PreviewModelTest
 import com.tidedl.core.queue.BackupMigrationTest
@@ -27,6 +28,7 @@ fun main() {
     val reports = listOf(
         LinkRouterTest.runAll(),
         NamingTemplateTest.runAll(),
+        FilenameBudgetTest.runAll(),
         TaskStateMachineTest.runAll(),
         StateMappingTest.runAll(),
         TaskIdMapTest.runAll(),

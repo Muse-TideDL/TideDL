@@ -207,6 +207,15 @@ class App : Application() {
         applicationScope.launch((Dispatchers.IO)) {
             try {
                 YoutubeDL.init(this@App)
+                // 第四轮修复：init 后若库能报出实际版本且本地未记录，补记一次，
+                // 避免错误报告/设置页版本为空。库报不出时不猜（不写内置版本号，
+                // 免得掩盖旧二进制残留、又挡住低于下限的自动更新）。
+                if (YT_DLP_VERSION.getString().isBlank()) {
+                    runCatching { YoutubeDL.getInstance().version(this@App) }
+                        .getOrNull()
+                        ?.takeIf { it.isNotBlank() }
+                        ?.let { YT_DLP_VERSION.updateString(it) }
+                }
                 FFmpeg.init(this@App)
                 Aria2c.init(this@App)
                 // Stage-0 Cookie 清理（R2）：删除旧链路的明文常驻 cookies.txt；
@@ -334,7 +343,16 @@ class App : Application() {
                 .append("App version: $versionName ($versionCode)\n")
                 .append("Device information: Android $release (API ${Build.VERSION.SDK_INT})\n")
                 .append("Supported ABIs: ${Build.SUPPORTED_ABIS.contentToString()}\n")
-                .append("Yt-dlp version: ${YT_DLP_VERSION.getString()}\n")
+                .append(
+                    "Yt-dlp version: " +
+                        YT_DLP_VERSION.getString().ifBlank {
+                            runCatching { YoutubeDL.getInstance().version(context) }
+                                .getOrNull()
+                                ?.takeIf { it.isNotBlank() }
+                                ?: "unknown (bundled ${UpdateUtil.BUNDLED_YT_DLP_VERSION})"
+                        } +
+                        "\n"
+                )
                 .toString()
         }
 

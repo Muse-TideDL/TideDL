@@ -92,10 +92,11 @@ object UpdateUtil {
             YoutubeDL.getInstance()
                 .updateYoutubeDL(appContext = context, updateChannel = channel)
                 .also {
-                    if (it == YoutubeDL.UpdateStatus.DONE) {
-                        YoutubeDL.getInstance().version(context)?.let {
-                            PreferenceUtil.encodeString(YT_DLP_VERSION, it)
-                        }
+                    // 第四轮修复：只要更新检查跑完（DONE 或已是最新），就记录
+                    // 实际版本。旧逻辑只在 DONE 时写，新装用内置版/已是最新时
+                    // YT_DLP_VERSION 永远为空，错误报告里版本一栏是空白。
+                    YoutubeDL.getInstance().version(context)?.let { version ->
+                        PreferenceUtil.encodeString(YT_DLP_VERSION, version)
                     }
                     val now = System.currentTimeMillis()
                     YT_DLP_UPDATE_TIME.updateLong(now)
