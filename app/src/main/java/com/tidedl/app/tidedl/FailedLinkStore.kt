@@ -1,8 +1,6 @@
 package com.tidedl.app.tidedl
 
 import android.util.Log
-import com.tidedl.app.util.PRIVATE_MODE
-import com.tidedl.app.util.PreferenceUtil.getBoolean
 import com.tidedl.core.queue.FailedLinkPolicy
 import com.tidedl.core.queue.FailedLinkRecord
 import com.tencent.mmkv.MMKV
@@ -63,10 +61,14 @@ object FailedLinkStore {
     ) {
         if (url.isBlank()) return
         // 第八轮无痕模式：开启后不记失败链接（与不记历史同口径）。
-        if (!com.tidedl.core.update.IncognitoPolicy.shouldRecordFailedLink(
-                PRIVATE_MODE.getBoolean()
-            )
-        ) return
+        // 直接读 MMKV，不碰 PreferenceUtil 对象初始化（其 init 牵连
+        // DatabaseUtil，在单测/冷启动早期可能未就绪）。
+        val privateMode = runCatching {
+            MMKV.defaultMMKV().decodeBool("private_mode", false)
+        }.getOrDefault(false)
+        if (!com.tidedl.core.update.IncognitoPolicy.shouldRecordFailedLink(privateMode)) {
+            return
+        }
         ensureLoaded()
         val record = FailedLinkRecord(
             url = FailedLinkPolicy.sanitizeUrl(url),

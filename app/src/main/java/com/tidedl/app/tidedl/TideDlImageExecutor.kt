@@ -7,8 +7,6 @@ import com.tidedl.app.App
 import com.tidedl.app.database.objects.DownloadedVideoInfo
 import com.tidedl.app.util.DatabaseUtil
 import com.tidedl.app.util.DownloadUtil
-import com.tidedl.app.util.PRIVATE_MODE
-import com.tidedl.app.util.PreferenceUtil.getBoolean
 import com.tidedl.core.cookie.CookieVault
 import com.tidedl.core.engine.DownloadOptions
 import com.tidedl.core.engine.ProgressListener
@@ -145,10 +143,10 @@ class TideDlImageExecutor(
             )
         }
         // 第八轮无痕模式：开启后图片也不记历史（文件照常保存+媒体扫描）。
-        if (com.tidedl.core.update.IncognitoPolicy.shouldRecordHistory(
-                PRIVATE_MODE.getBoolean()
-            )
-        ) {
+        val privateMode = runCatching {
+            com.tencent.mmkv.MMKV.defaultMMKV().decodeBool("private_mode", false)
+        }.getOrDefault(false)
+        if (com.tidedl.core.update.IncognitoPolicy.shouldRecordHistory(privateMode)) {
             // insertInfo 按路径去重（insertInfoDistinctByPath），重复入库无害。
             DatabaseUtil.insertInfo(*infos.toTypedArray())
         }
