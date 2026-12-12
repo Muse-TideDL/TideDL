@@ -47,7 +47,9 @@ jobs:
         run: ./gradlew :app:testGenericDebugUnitTest --tests "com.tidedl.app.tidedl.TideDlDatabaseTest" --tests "com.tidedl.app.tidedl.TideDlSchedulerAdapterTest" --tests "com.tidedl.app.tidedl.TideDlBootstrapTest" --tests "com.tidedl.app.tidedl.TideDlSchedulerAdapterMainThreadTest" --tests "com.tidedl.app.tidedl.UpdateUtilTest" --stacktrace
 
       - name: Build Debug APK
-        run: ./gradlew assembleGenericDebug --stacktrace
+        # 打包 5 个分包 APK（含 universal）在默认 2GB 堆下两次 OOM
+        # （packageGenericDebug IncrementalSplitterRunnable），云端给 4GB。
+        run: ./gradlew assembleGenericDebug --stacktrace -Dorg.gradle.jvmargs="-Xmx4g -Dfile.encoding=UTF-8"
 
       - name: Upload Debug APK
         uses: actions/upload-artifact@v4
