@@ -141,6 +141,10 @@ enum class DownloadType {
     Video,
     Playlist,
     Command,
+
+    // 第五轮新增：图片下载显性入口。必须加在末尾——偏好按 ordinal 存，
+    // 插队会让老用户已存的下载类型错位。
+    Image,
 }
 
 const val CONVERT_ASS = 1

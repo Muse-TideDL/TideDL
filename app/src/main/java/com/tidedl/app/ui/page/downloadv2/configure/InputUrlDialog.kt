@@ -160,6 +160,15 @@ private fun InputUrlPageImpl(
             },
         )
 
+        // 自动识别：粘贴图片/图集/混合帖链接立刻提示，图片入口不用猜。
+        val detectedUrl = remember(url) {
+            findURLsFromString(url).firstOrNull() ?: url.trim()
+        }
+        TideDlDetectionBanner(
+            url = detectedUrl,
+            modifier = Modifier.padding(horizontal = 32.dp),
+        )
+
         LazyRow(
             modifier = Modifier.padding(top = 8.dp).fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),

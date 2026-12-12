@@ -110,10 +110,17 @@ object SealPreviewMapper {
             )
         }
         var isOriginalQuality = false
-        if (input.rawDumpJson != null && input.siteId != null) {
+        // 直链图片：没有 yt-dlp JSON 也能成图（直链即原图），siteId 可为空。
+        val directItem = NativeImageExtractor.directImageItem(input.sourceUrl, siteId = input.siteId)
+        if (directItem != null) {
+            isOriginalQuality = true
+            mediaItems += directItem.toMediaItem()
+        } else if (input.rawDumpJson != null) {
+            // 未知站点也提取：siteId 缺省用 "web"，原图判定仍只认
+            // X name=orig / 直链，其余如实标缩略图，不冒充。
             val extraction = NativeImageExtractor.extractFromYtDlpJson(
                 jsonText = input.rawDumpJson,
-                siteId = input.siteId,
+                siteId = input.siteId ?: "web",
                 expectedTotalCount = input.expectedImageCount,
             )
             isOriginalQuality = extraction.images.any { it.isOriginal }
@@ -147,10 +154,13 @@ object SealPreviewMapper {
     /** 中性输入 → 预览模型（视频格式 + 图片网格 + 不完整提示 + 大小预估）。 */
     fun toPreviewModel(input: SealProbeInput): PreviewModel {
         val probe = toProbeResult(input)
-        if (input.rawDumpJson != null && input.siteId != null) {
+        NativeImageExtractor.directImageItem(input.sourceUrl, siteId = input.siteId)?.let {
+            return PreviewModel.fromProbe(probe, listOf(it))
+        }
+        if (input.rawDumpJson != null) {
             val extraction = NativeImageExtractor.extractFromYtDlpJson(
                 jsonText = input.rawDumpJson,
-                siteId = input.siteId,
+                siteId = input.siteId ?: "web",
                 expectedTotalCount = input.expectedImageCount,
             )
             return PreviewModel.fromExtraction(probe, extraction)

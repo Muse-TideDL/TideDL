@@ -102,7 +102,7 @@
     <string name="defaults">Default</string>
     <string name="channel_name">Download</string>
     <string name="channel_description">Notify of downloaded files and progress</string>
-    <string name="video_url">Video link</string>
+    <string name="video_url">Video / audio / image link</string>
     <string name="download_finish_notification">Download finished. Tap to open.</string>
     <string name="execute_command_notification">Running custom commands…</string>
     <string name="battery_settings_desc">"Please set battery usage of this app to \"Unrestricted\" in the system settings to download in the background."
@@ -458,5 +458,21 @@
     <string name="tidedl_qr_no_link_found">No link found in this QR code</string>
     <string name="tidedl_qr_camera_permission_required">Camera permission is required to scan QR codes</string>
     <string name="tidedl_enqueue_failed">Failed to queue download, please try again</string>
+    <string name="tidedl_image">Images</string>
+    <string name="tidedl_image_preset_desc">Download all detected images (originals when available)</string>
+    <string name="tidedl_image_custom_desc">Preview thumbnails and pick which images to download</string>
+    <string name="tidedl_detected_direct_image">Image link detected — the original image will be downloaded</string>
+    <string name="tidedl_detected_gallery">Gallery detected — images can be previewed and selected</string>
+    <string name="tidedl_detected_mixed">Post detected — video and images will download together; pick images in Custom</string>
+    <string name="tidedl_detected_deferred">%1$s galleries will be supported in M2; image download is not available yet</string>
+    <string name="tidedl_detected_images">Detected %1$d images</string>
+    <string name="tidedl_download_images">Download %1$d images</string>
+    <string name="tidedl_download_selected_images">Download selected images</string>
+    <string name="tidedl_no_images_found">No downloadable images were found in this link</string>
+    <string name="tidedl_images_probe_failed">Could not detect images; downloading the video only. Try Custom to retry image detection</string>
+    <string name="tidedl_image_only_note">Pure image post — select images below to download</string>
+    <string name="tidedl_home_subtitle">Video · Audio · Images</string>
+    <string name="tidedl_empty_hint">Paste a video, audio or image link to start your first download</string>
+    <string name="tidedl_select_none">Select none</string>
     <string name="tidedl_task_action_failed">Action failed, please try again</string>
 </resources>

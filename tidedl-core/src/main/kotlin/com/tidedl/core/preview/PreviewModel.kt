@@ -55,19 +55,29 @@ data class PreviewModel(
     val estimatedSizeLabel: String
         get() = estimatedTotalBytes?.let { "约 ${formatBytes(it)}" } ?: "大小未知"
 
-    /** 全选图片。 */
-    fun selectAllImages(): PreviewModel = copy(images = images.map { it.copy(selected = true) })
+    /** 勾选变化后重算大小预估（只加已知大小，未知不估算）。 */
+    private fun withImages(newImages: List<ImageItem>): PreviewModel {
+        val known = newImages.filter { it.selected }.sumOf { it.fileSizeBytes ?: 0L }
+        return copy(images = newImages, estimatedTotalBytes = known.takeIf { it > 0L })
+    }
 
-    /** 反选图片（全不选）。 */
-    fun deselectAllImages(): PreviewModel = copy(images = images.map { it.copy(selected = false) })
+    /** 全选图片。 */
+    fun selectAllImages(): PreviewModel = withImages(images.map { it.copy(selected = true) })
+
+    /** 全不选图片。 */
+    fun deselectAllImages(): PreviewModel = withImages(images.map { it.copy(selected = false) })
+
+    /** 反选图片：已选变未选、未选变已选。 */
+    fun invertImages(): PreviewModel = withImages(images.map { it.copy(selected = !it.selected) })
 
     /** 切换某张图的勾选（按 [ImageItem.index] 匹配，不存在的序号原样返回）。 */
     fun toggleImage(index: Int): PreviewModel =
-        copy(images = images.map { if (it.index == index) it.copy(selected = !it.selected) else it })
+        if (images.none { it.index == index }) this
+        else withImages(images.map { if (it.index == index) it.copy(selected = !it.selected) else it })
 
     /** 选中指定序号集合的图片，其余取消。 */
     fun selectImages(indices: Set<Int>): PreviewModel =
-        copy(images = images.map { it.copy(selected = it.index in indices) })
+        withImages(images.map { it.copy(selected = it.index in indices) })
 
     /** 选中视频格式（不存在的 id 原样返回，调用方应先校验）。 */
     fun selectFormat(formatId: String?): PreviewModel = copy(selectedFormatId = formatId)

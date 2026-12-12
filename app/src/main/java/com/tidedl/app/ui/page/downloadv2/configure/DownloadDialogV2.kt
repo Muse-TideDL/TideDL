@@ -14,9 +14,13 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -29,6 +33,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -36,7 +43,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.ModalBottomSheetValue
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DownloadDone
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.filled.SettingsSuggest
 import androidx.compose.material.icons.filled.VideoFile
 import androidx.compose.material.icons.outlined.Cancel
@@ -78,6 +88,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
@@ -92,10 +104,13 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.tidedl.core.engine.EngineId
 import com.tidedl.core.router.MediaKind
+import com.tidedl.core.image.ImageEntryPolicy
+import com.tidedl.core.router.LinkRouter
 import com.tidedl.core.router.SiteCatalog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.tidedl.app.App
 import com.tidedl.app.R
+import com.tidedl.app.ui.common.AsyncImageImpl
 import com.tidedl.app.ui.common.HapticFeedback.longPressHapticFeedback
 import com.tidedl.app.ui.common.motion.materialSharedAxisX
 import com.tidedl.app.ui.component.ButtonChip
@@ -131,6 +146,7 @@ import com.tidedl.app.util.CUSTOM_COMMAND
 import com.tidedl.app.util.DownloadType
 import com.tidedl.app.util.DownloadType.Audio
 import com.tidedl.app.util.DownloadType.Command
+import com.tidedl.app.util.DownloadType.Image
 import com.tidedl.app.util.DownloadType.Playlist
 import com.tidedl.app.util.DownloadType.Video
 import com.tidedl.app.util.DownloadType.entries
@@ -157,6 +173,7 @@ private fun DownloadType.label(): String =
         when (this) {
             Audio -> R.string.audio
             Video -> R.string.video
+            Image -> R.string.tidedl_image
             Command -> R.string.commands
             Playlist -> R.string.playlist
         }
@@ -167,10 +184,9 @@ val PreferencesMock = DownloadUtil.DownloadPreferences.EMPTY
 data class Config(
     val downloadType: DownloadType? = PreferenceUtil.getDownloadType(),
     val typeEntries: List<DownloadType> =
-        when (CUSTOM_COMMAND.getBoolean()) {
-            true -> DownloadType.entries
-            false -> DownloadType.entries - Command
-        },
+        // 展示顺序：视频 / 音频 / 图片 / 播放列表（/ 命令），图片不再藏着。
+        listOf(Video, Audio, Image, Playlist) +
+            if (CUSTOM_COMMAND.getBoolean()) listOf(Command) else emptyList(),
     val useFormatSelection: Boolean = FORMAT_SELECTION.getBoolean(),
     val savedLinks: Set<String> = PreferenceUtil.getSavedLinks(),
 ) {
@@ -396,6 +412,7 @@ private fun DownloadDialogContent(
                             Action.DownloadWithPreset(
                                 urlList = state.urlList,
                                 preferences = preferences.copy(extractAudio = it == Audio),
+                                imageOnly = it == Image,
                             )
                         )
                     }
@@ -475,17 +492,66 @@ fun FormatPage(
     BackHandler { scope.launch { sheetState.hide() }.invokeOnCompletion { onDismissRequest() } }
 
     TideDLModalBottomSheetM2Variant(sheetState = sheetState, sheetGesturesEnabled = false) {
-        FormatPage(
-            modifier = modifier,
-            videoInfo = state.info,
-            onNavigateBack = {
-                scope.launch { sheetState.hide() }.invokeOnCompletion { onDismissRequest() }
-            },
-            splitPlan = state.splitPlan,
-            previewModel = state.previewModel,
-        )
-        TideDlPreviewNotes(state)
-        TideDlImageSelection(state, onActionPost)
+        if (state.imageOnly) {
+            // 纯图片帖：没有视频格式页，直接展示图片勾选 + 下载按钮，
+            // 不再出现空白页或只能看不能下。
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surfaceContainer)
+                    .verticalScroll(rememberScrollState())
+                    .padding(vertical = 16.dp)
+            ) {
+                Header(
+                    modifier = Modifier.align(Alignment.CenterHorizontally),
+                    title = state.info.title.ifBlank {
+                        stringResource(R.string.tidedl_image)
+                    },
+                    icon = Icons.Outlined.Image,
+                )
+                TideDlPreviewNotes(state)
+                TideDlImageSelection(state, onActionPost)
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    OutlinedButtonWithIcon(
+                        modifier = Modifier.padding(horizontal = 12.dp),
+                        onClick = {
+                            scope.launch { sheetState.hide() }
+                                .invokeOnCompletion { onDismissRequest() }
+                        },
+                        icon = Icons.Outlined.Cancel,
+                        text = stringResource(R.string.cancel),
+                    )
+                    Button(
+                        onClick = { onActionPost(Action.DownloadSelectedImages) },
+                        enabled = (state.previewModel?.selectedImageCount ?: 0) > 0,
+                    ) {
+                        Icon(Icons.Outlined.FileDownload, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            stringResource(
+                                R.string.tidedl_download_images,
+                                state.previewModel?.selectedImageCount ?: 0,
+                            )
+                        )
+                    }
+                }
+            }
+        } else {
+            FormatPage(
+                modifier = modifier,
+                videoInfo = state.info,
+                onNavigateBack = {
+                    scope.launch { sheetState.hide() }.invokeOnCompletion { onDismissRequest() }
+                },
+                splitPlan = state.splitPlan,
+                previewModel = state.previewModel,
+            )
+            TideDlPreviewNotes(state)
+            TideDlImageSelection(state, onActionPost)
+        }
     }
 }
 
@@ -499,6 +565,10 @@ private fun TideDlPreviewNotes(state: SelectionState.FormatSelection) {
     val preview = state.previewModel
     val splitPlan = state.splitPlan
     val lines = buildList {
+        state.notice?.let { add(it) }
+        if (preview != null && preview.totalImageCount > 0) {
+            add(stringResource(R.string.tidedl_detected_images, preview.totalImageCount))
+        }
         state.suggestedOutputPath?.let { add(stringResource(R.string.tidedl_save_as, it)) }
         if (preview != null && preview.totalImageCount > 0) {
             add(
@@ -540,9 +610,9 @@ private fun TideDlPreviewNotes(state: SelectionState.FormatSelection) {
 }
 
 /**
- * 图片勾选（M1 图片下载器落地）：按 PreviewModel 已有设计——每张图
- * 带分辨率与原图/缩略图标记、可勾选；全选/反选、已选数量与大小预估。
- * 无图片时不渲染。勾选状态经 Action 回 ViewModel，入队时按已选项下载。
+ * 图片勾选（第五轮升级）：缩略图网格（Coil 现成加载）、勾选态描边+角标、
+ * 全选/反选/全不选、已选数量与大小预估。无图片时不渲染。
+ * 勾选状态经 Action 回 ViewModel，入队时按已选项下载。
  */
 @Composable
 private fun TideDlImageSelection(
@@ -553,12 +623,19 @@ private fun TideDlImageSelection(
     if (preview.images.isEmpty()) return
     Column(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            Icon(
+                imageVector = Icons.Outlined.Image,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(20.dp),
+            )
+            Spacer(Modifier.width(8.dp))
             Text(
                 text = stringResource(
                     R.string.tidedl_images_selected,
@@ -570,30 +647,106 @@ private fun TideDlImageSelection(
                 color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.weight(1f),
             )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             TextButton(onClick = { onActionPost(Action.SelectAllImages) }) {
                 Text(stringResource(R.string.select_all))
             }
-            TextButton(onClick = { onActionPost(Action.DeselectAllImages) }) {
+            TextButton(onClick = { onActionPost(Action.InvertImages) }) {
                 Text(stringResource(R.string.tidedl_invert_selection))
             }
+            TextButton(onClick = { onActionPost(Action.DeselectAllImages) }) {
+                Text(stringResource(R.string.tidedl_select_none))
+            }
         }
-        preview.images.forEach { image ->
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { onActionPost(Action.ToggleImageSelection(image.index)) },
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Checkbox(
-                    checked = image.selected,
-                    onCheckedChange = { onActionPost(Action.ToggleImageSelection(image.index)) },
-                )
-                Text(
-                    text = "${(image.index + 1).toString().padStart(3, '0')} · ${image.resolutionLabel} · ${image.qualityLabel}" +
-                        (image.ext?.let { " · $it" } ?: ""),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+        LazyVerticalGrid(
+            columns = GridCells.Adaptive(minSize = 104.dp),
+            modifier = Modifier.fillMaxWidth().heightIn(max = 380.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            contentPadding = PaddingValues(vertical = 2.dp),
+        ) {
+            gridItems(preview.images, key = { it.index }) { image ->
+                val shape = RoundedCornerShape(16.dp)
+                Column(
+                    modifier = Modifier
+                        .clip(shape)
+                        .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                        .then(
+                            if (image.selected) {
+                                Modifier.border(
+                                    2.dp,
+                                    MaterialTheme.colorScheme.primary,
+                                    shape,
+                                )
+                            } else {
+                                Modifier.border(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.outlineVariant,
+                                    shape,
+                                )
+                            }
+                        )
+                        .clickable {
+                            onActionPost(Action.ToggleImageSelection(image.index))
+                        }
+                        .padding(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                    ) {
+                        AsyncImageImpl(
+                            model = image.url,
+                            contentDescription = null,
+                            modifier = Modifier.fillMaxWidth().aspectRatio(1f),
+                            contentScale = ContentScale.Crop,
+                        )
+                        if (image.selected) {
+                            Icon(
+                                imageVector = Icons.Filled.CheckCircle,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(6.dp)
+                                    .size(24.dp)
+                                    .background(
+                                        MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                                        RoundedCornerShape(12.dp),
+                                    ),
+                            )
+                        }
+                        Surface(
+                            modifier = Modifier.align(Alignment.BottomStart).padding(6.dp),
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                            shape = RoundedCornerShape(8.dp),
+                        ) {
+                            Text(
+                                text = image.qualityLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                    Text(
+                        text = "${(image.index + 1).toString().padStart(3, '0')} · " +
+                            image.resolutionLabel +
+                            (image.ext?.let { " · $it" } ?: ""),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (image.selected) {
+                            MaterialTheme.colorScheme.onSurface
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
     }
@@ -633,6 +786,48 @@ private fun ConfigurePagePreview() {
     }
 }
 
+/**
+ * 自动识别提示（第五轮）：粘贴链接后明确告诉用户这是图片/图集/混合帖，
+ * 图片入口不用猜。普通视频不显示，避免打扰。
+ */
+@Composable
+fun TideDlDetectionBanner(url: String, modifier: Modifier = Modifier) {
+    if (url.isBlank()) return
+    val hintResult = remember(url) {
+        runCatching { ImageEntryPolicy.hintFor(LinkRouter.route(url)) }.getOrNull()
+    } ?: return
+    val text = when (hintResult.hint) {
+        ImageEntryPolicy.Hint.DIRECT_IMAGE ->
+            stringResource(R.string.tidedl_detected_direct_image)
+        ImageEntryPolicy.Hint.GALLERY -> stringResource(R.string.tidedl_detected_gallery)
+        ImageEntryPolicy.Hint.MIXED_POST -> stringResource(R.string.tidedl_detected_mixed)
+        ImageEntryPolicy.Hint.DEFERRED -> stringResource(
+            R.string.tidedl_detected_deferred,
+            hintResult.deferredNotice?.siteDisplayName ?: "",
+        )
+        ImageEntryPolicy.Hint.NONE -> return
+    }
+    Surface(
+        modifier = modifier.fillMaxWidth().padding(vertical = 8.dp),
+        color = MaterialTheme.colorScheme.primaryContainer,
+        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+        shape = RoundedCornerShape(16.dp),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Image,
+                contentDescription = null,
+                modifier = Modifier.size(20.dp),
+            )
+            Spacer(Modifier.width(10.dp))
+            Text(text = text, style = MaterialTheme.typography.bodyMedium)
+        }
+    }
+}
+
 @Composable
 private fun ConfigurePage(
     modifier: Modifier = Modifier,
@@ -645,7 +840,24 @@ private fun ConfigurePage(
     onActionPost: (Action) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    var selectedType by remember(config) { mutableStateOf(config.downloadType) }
+    // 自动识别为主：直链图片/图集默认切到「图片」类型，用户可再改；
+    // 混合帖保持视频（预设会视频+图片一起下）。
+    val detectedHint = remember(url) {
+        if (url.isBlank()) null
+        else runCatching { ImageEntryPolicy.hintFor(LinkRouter.route(url)).hint }.getOrNull()
+    }
+    var selectedType by remember(config, url) {
+        mutableStateOf(
+            if ((detectedHint == ImageEntryPolicy.Hint.DIRECT_IMAGE ||
+                    detectedHint == ImageEntryPolicy.Hint.GALLERY) &&
+                config.downloadType != Command
+            ) {
+                Image
+            } else {
+                config.downloadType
+            }
+        )
+    }
     var useFormatSelection by remember(config) { mutableStateOf(config.useFormatSelection) }
     val canProceed = selectedType in config.typeEntries
 
@@ -670,6 +882,7 @@ private fun ConfigurePage(
                 title = stringResource(R.string.settings_before_download),
                 icon = Icons.Outlined.DoneAll,
             )
+            TideDlDetectionBanner(url = url)
             DrawerSheetSubtitle(text = stringResource(id = R.string.download_type))
             DownloadTypeSelectionGroup(
                 typeEntries = config.typeEntries,
@@ -688,12 +901,13 @@ private fun ConfigurePage(
                         selected = !useFormatSelection,
                         downloadType = selectedType,
                         onClick = { useFormatSelection = false },
-                        showEditIcon = !useFormatSelection && selectedType != Playlist,
+                        showEditIcon = !useFormatSelection && selectedType != Playlist && selectedType != Image,
                         onEdit = { onPresetEdit(selectedType) },
                     )
                     Custom(
                         selected = useFormatSelection,
                         enabled = selectedType != Playlist,
+                        downloadType = selectedType,
                         onClick = { useFormatSelection = true },
                     )
                 } else {
@@ -762,6 +976,7 @@ private fun ConfigurePage(
                     Action.DownloadWithPreset(
                         urlList = listOf(url),
                         preferences = preferences.copy(extractAudio = selectedType == Audio),
+                        imageOnly = selectedType == Image,
                     )
                 )
             },
@@ -810,7 +1025,11 @@ fun ConfigurePagePlaylistVariant(
     onDownload: (DownloadType) -> Unit,
 ) {
 
-    var selectedType by remember(initialDownloadType) { mutableStateOf(initialDownloadType) }
+    var selectedType by remember(initialDownloadType) {
+        mutableStateOf(
+            if (initialDownloadType in listOf(Video, Audio, Image)) initialDownloadType else Video
+        )
+    }
 
     Column {
         Column(modifier = modifier.padding(horizontal = 20.dp)) {
@@ -821,7 +1040,7 @@ fun ConfigurePagePlaylistVariant(
             )
             DrawerSheetSubtitle(text = stringResource(id = R.string.download_type))
             DownloadTypeSelectionGroup(
-                typeEntries = listOf(Video, Audio),
+                typeEntries = listOf(Video, Audio, Image),
                 selectedType = selectedType,
                 onSelect = { selectedType = it },
             )
@@ -859,7 +1078,7 @@ fun ConfigurePagePlaylistVariant(
             useFormatSelection = false,
             onCancel = onDismissRequest,
             onDownload = {
-                onDownload(initialDownloadType)
+                onDownload(selectedType)
                 onDismissRequest()
             },
             onFetchInfo = { throw IllegalStateException() },
@@ -1074,7 +1293,7 @@ private fun DownloadTypeSelectionGroup(
     onSelect: (DownloadType) -> Unit,
 ) {
     val typeCount = typeEntries.size
-    if (typeCount == DownloadType.entries.size) {
+    if (typeCount > 4) {
         LazyRow(modifier = modifier) {
             items(typeEntries) { type ->
                 SingleChoiceChip(
@@ -1120,6 +1339,7 @@ private fun Preset(
             }
 
             Playlist -> stringResource(R.string.preset_format_selection_desc)
+            Image -> stringResource(R.string.tidedl_image_preset_desc)
             else -> ""
         }
 
@@ -1171,12 +1391,17 @@ private fun Custom(
     modifier: Modifier = Modifier,
     selected: Boolean,
     enabled: Boolean = true,
+    downloadType: DownloadType? = null,
     onClick: () -> Unit,
 ) {
     SingleChoiceItem(
         modifier = modifier,
         title = stringResource(R.string.custom),
-        desc = stringResource(R.string.custom_format_selection_desc),
+        desc = if (downloadType == Image) {
+            stringResource(R.string.tidedl_image_custom_desc)
+        } else {
+            stringResource(R.string.custom_format_selection_desc)
+        },
         icon = {
             Crossfade(selected, animationSpec = spring(stiffness = Spring.StiffnessMedium)) {
                 if (it) {

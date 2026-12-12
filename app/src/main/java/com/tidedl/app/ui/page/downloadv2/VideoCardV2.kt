@@ -22,9 +22,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.outlined.Cancel
+import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Error
@@ -238,7 +240,9 @@ fun VideoCardV2(
 
     Card(
         modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(24.dp),
         colors = CardDefaults.cardColors(containerColor = containerColor),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
     ) {
         Column {
             Box(Modifier.fillMaxWidth()) {
@@ -297,14 +301,21 @@ private fun CardImage(modifier: Modifier = Modifier, thumbnailModel: Any? = null
             contentScale = ContentScale.Crop,
         )
     } else {
-        Surface(
+        Box(
             modifier =
                 modifier
-                    .padding()
                     .fillMaxWidth()
-                    .aspectRatio(16f / 9f, matchHeightConstraintsFirst = true),
-            color = MaterialTheme.colorScheme.surfaceContainerHighest,
-        ) {}
+                    .aspectRatio(16f / 9f, matchHeightConstraintsFirst = true)
+                    .background(MaterialTheme.colorScheme.primaryContainer),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Image,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.6f),
+                modifier = Modifier.size(40.dp),
+            )
+        }
     }
 }
 
@@ -316,7 +327,7 @@ private fun ListItemImage(modifier: Modifier = Modifier, thumbnailModel: Any? = 
             modifier =
                 Modifier.width(160.dp)
                     .aspectRatio(16f / 9f, matchHeightConstraintsFirst = true)
-                    .clip(MaterialTheme.shapes.extraSmall),
+                    .clip(RoundedCornerShape(16.dp)),
             contentScale = ContentScale.Crop,
             contentDescription = null,
         )

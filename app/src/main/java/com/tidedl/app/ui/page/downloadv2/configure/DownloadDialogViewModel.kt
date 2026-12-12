@@ -16,6 +16,8 @@ import com.tidedl.app.util.VideoInfo
 import com.tidedl.app.util.makeToast
 import com.tidedl.core.engine.EngineId
 import com.tidedl.core.engine.SplitPlan
+import com.tidedl.core.image.ImageEntryPolicy
+import com.tidedl.core.router.RouteResult
 import com.tidedl.core.preview.PreviewModel
 import com.tidedl.core.queue.DownloadTask
 import com.tidedl.core.router.MediaKind
@@ -53,7 +55,14 @@ class DownloadDialogViewModel(
             val previewModel: PreviewModel? = null,
             val suggestedOutputPath: String? = null,
             val splitPlan: SplitPlan? = null,
-        ) : SelectionState
+            /** 延期/纯图片等需明示的提示文案；null 不展示。 */
+            val notice: String? = null,
+        ) : SelectionState {
+            /** 纯图片帖：无视频格式但有图片，格式页只展示图片勾选+下载按钮。 */
+            val imageOnly: Boolean
+                get() = info.formats.isNullOrEmpty() &&
+                    (previewModel?.images?.isNotEmpty() == true)
+        }
     }
 
     sealed interface SheetState {
@@ -95,6 +104,8 @@ class DownloadDialogViewModel(
         data class DownloadWithPreset(
             val urlList: List<String>,
             val preferences: DownloadUtil.DownloadPreferences,
+            /** 用户明确选了「图片」下载类型：只下图片，不建视频任务。 */
+            val imageOnly: Boolean = false,
         ) : Action
 
         data class RunCommand(
@@ -111,6 +122,11 @@ class DownloadDialogViewModel(
         data object SelectAllImages : Action
 
         data object DeselectAllImages : Action
+
+        data object InvertImages : Action
+
+        /** 纯图片帖在勾选页点「下载已选图片」。 */
+        data object DownloadSelectedImages : Action
     }
 
     private val mSelectionStateFlow: MutableStateFlow<SelectionState> =
@@ -132,11 +148,13 @@ class DownloadDialogViewModel(
                 is Action.ProceedWithURLs -> proceedWithUrls(this)
                 is Action.FetchFormats -> fetchFormat(this)
                 is Action.FetchPlaylist -> fetchPlaylist(this)
-                is Action.DownloadWithPreset -> downloadWithPreset(urlList, preferences)
+                is Action.DownloadWithPreset -> downloadWithPreset(urlList, preferences, imageOnly)
                 is Action.RunCommand -> runCommand(url, template, preferences)
                 is Action.ToggleImageSelection -> updatePreviewModel { it.toggleImage(index) }
                 Action.SelectAllImages -> updatePreviewModel { it.selectAllImages() }
                 Action.DeselectAllImages -> updatePreviewModel { it.deselectAllImages() }
+                Action.InvertImages -> updatePreviewModel { it.invertImages() }
+                Action.DownloadSelectedImages -> downloadSelectedImages()
                 Action.HideSheet -> hideDialog()
                 is Action.ShowSheet -> showDialog(this)
                 Action.Cancel -> cancel()
@@ -175,8 +193,13 @@ class DownloadDialogViewModel(
             Log.d(TAG, "路由不支持，跳过 TideDL 预览增强：$url reason=${route.reason}")
             return SelectionState.FormatSelection(info = info)
         }
+        val isDirectImage =
+            com.tidedl.core.image.NativeImageExtractor.isDirectImageUrl(route.normalizedUrl)
         val rawJson =
-            if (route.kind == MediaKind.GALLERY || route.kind == MediaKind.MIXED_POST) {
+            if (!isDirectImage &&
+                (route.kind == MediaKind.GALLERY || route.kind == MediaKind.MIXED_POST ||
+                    info.formats.isNullOrEmpty())
+            ) {
                 DownloadUtil.fetchVideoInfoJsonFromUrl(url = url, preferences = preferences)
                     .getOrNull()
             } else {
@@ -193,6 +216,81 @@ class DownloadDialogViewModel(
             previewModel = preview,
             suggestedOutputPath = tideDlBridge.suggestedOutputPath(info, audioOnly),
             splitPlan = splitPlan,
+            notice = tideDlBridge.deferredNotice(route)?.let {
+                App.context.getString(
+                    R.string.tidedl_detected_deferred,
+                    it.siteDisplayName,
+                )
+            },
+        )
+    }
+
+    /**
+     * probe 失败后的图片兜底（第五轮断头路修复）：直链图片直接成图；
+     * 图集/混合帖再用 --dump-single-json 原文提取图片。提取到图片返回
+     * 纯图片 FormatSelection，否则 null（调用方展示原错误/延期提示）。
+     * 必须在 IO 线程调用（含阻塞 probe）。
+     */
+    private fun imageFallbackSelection(
+        url: String,
+        preferences: DownloadUtil.DownloadPreferences,
+    ): SelectionState.FormatSelection? {
+        val route = tideDlBridge.route(url)
+        val hint = tideDlBridge.imageHint(route).hint
+        if (hint == ImageEntryPolicy.Hint.DIRECT_IMAGE) {
+            val (_, preview, splitPlan) = tideDlBridge.buildImageOnlyPreview(route, null)
+            if (preview.images.isEmpty()) return null
+            return SelectionState.FormatSelection(
+                info = VideoInfo(
+                    id = route.postId ?: "",
+                    title = preview.title ?: "",
+                    formats = emptyList(),
+                    thumbnail = preview.images.firstOrNull()?.url,
+                    webpageUrl = route.normalizedUrl,
+                    originalUrl = route.normalizedUrl,
+                ),
+                previewModel = preview,
+                splitPlan = splitPlan,
+                notice = App.context.getString(R.string.tidedl_image_only_note),
+            )
+        }
+        if (hint != ImageEntryPolicy.Hint.GALLERY && hint != ImageEntryPolicy.Hint.MIXED_POST) {
+            return null
+        }
+        val rawJson = DownloadUtil.fetchVideoInfoJsonFromUrl(url = url, preferences = preferences)
+            .getOrNull() ?: return null
+        val (_, preview, splitPlan) = runCatching {
+            tideDlBridge.buildImageOnlyPreview(route, rawJson)
+        }.getOrElse {
+            Log.w(TAG, "图片兜底提取失败：$url", it)
+            return null
+        }
+        if (preview.images.isEmpty()) return null
+        return SelectionState.FormatSelection(
+            info = VideoInfo(
+                id = route.postId ?: "",
+                title = preview.title ?: "",
+                formats = emptyList(),
+                thumbnail = preview.coverUrl ?: preview.images.firstOrNull()?.url,
+                uploader = preview.author,
+                webpageUrl = route.normalizedUrl,
+                originalUrl = route.normalizedUrl,
+            ),
+            previewModel = preview,
+            splitPlan = splitPlan,
+            notice = App.context.getString(R.string.tidedl_image_only_note),
+        )
+    }
+
+    /** 延期站点错误：文案如实说明 M2 支持，而不是通用解析失败。 */
+    private fun deferredError(route: RouteResult, action: Action): SheetState.Error? {
+        val notice = tideDlBridge.deferredNotice(route) ?: return null
+        if (route.kind != MediaKind.GALLERY) return null
+        return SheetState.Error(
+            action = action,
+            throwable = IllegalStateException(
+                App.context.getString(R.string.tidedl_detected_deferred, notice.siteDisplayName)
+            ),
         )
     }
 
@@ -236,7 +334,18 @@ class DownloadDialogViewModel(
                         }
                     }
                     .onFailure { th ->
-                        mSheetStateFlow.update { SheetState.Error(action = action, throwable = th) }
+                        val fallback = imageFallbackSelection(url, preferences)
+                        withContext(Dispatchers.Main) {
+                            if (fallback != null) {
+                                mSelectionStateFlow.update { fallback }
+                                hideDialog()
+                            } else {
+                                mSheetStateFlow.update {
+                                    deferredError(tideDlBridge.route(url), action)
+                                        ?: SheetState.Error(action = action, throwable = th)
+                                }
+                            }
+                        }
                     }
             }
         mSheetStateFlow.update { SheetState.Loading(taskKey = "FetchPlaylist_$url", job = job) }
@@ -244,6 +353,34 @@ class DownloadDialogViewModel(
 
     private fun fetchFormat(action: Action.FetchFormats) {
         val (url, audioOnly, preferences) = action
+        // 直链图片不用 yt-dlp probe；延期图集直接如实提示，不假装解析。
+        val route = tideDlBridge.route(url)
+        if (tideDlBridge.imageHint(route).hint == ImageEntryPolicy.Hint.DIRECT_IMAGE) {
+            val job = viewModelScope.launch(Dispatchers.IO) {
+                val fallback = imageFallbackSelection(url, preferences)
+                withContext(Dispatchers.Main) {
+                    if (fallback != null) {
+                        mSelectionStateFlow.update { fallback }
+                        hideDialog()
+                    } else {
+                        mSheetStateFlow.update {
+                            SheetState.Error(
+                                action,
+                                IllegalStateException(
+                                    App.context.getString(R.string.tidedl_no_images_found)
+                                ),
+                            )
+                        }
+                    }
+                }
+            }
+            mSheetStateFlow.update { SheetState.Loading(taskKey = "FetchFormat_$url", job = job) }
+            return
+        }
+        deferredError(route, action)?.let {
+            mSheetStateFlow.update { it }
+            return
+        }
 
         val job =
             viewModelScope.launch(Dispatchers.IO) {
@@ -267,8 +404,18 @@ class DownloadDialogViewModel(
                         }
                     }
                     .onFailure { th ->
+                        // 纯图片帖 probe 失败不再是断头路：先试图片提取兜底。
+                        val fallback = imageFallbackSelection(url, preferences)
                         withContext(Dispatchers.Main) {
-                            mSheetStateFlow.update { SheetState.Error(action, throwable = th) }
+                            if (fallback != null) {
+                                mSelectionStateFlow.update { fallback }
+                                hideDialog()
+                            } else {
+                                mSheetStateFlow.update {
+                                    deferredError(tideDlBridge.route(url), action)
+                                        ?: SheetState.Error(action, throwable = th)
+                                }
+                            }
                         }
                     }
             }
@@ -276,15 +423,74 @@ class DownloadDialogViewModel(
         mSheetStateFlow.update { SheetState.Loading(taskKey = "FetchFormat_$url", job = job) }
     }
 
+    private suspend fun toastOnMain(message: String) {
+        withContext(Dispatchers.Main) { App.context.makeToast(message) }
+    }
+
+    private suspend fun toastOnMain(resId: Int) {
+        withContext(Dispatchers.Main) { App.context.makeToast(resId) }
+    }
+
+    /**
+     * 预设下载前解析预览（第五轮）：混合帖/图集/图片类型在没有现成预览时
+     * 先 probe 提取图片，不再静默丢图。返回 (selection, probeFailed)。
+     * 必须在 IO 线程调用。
+     */
+    private fun resolvePresetSelection(
+        url: String,
+        route: RouteResult,
+        preferences: DownloadUtil.DownloadPreferences,
+        existing: SelectionState.FormatSelection?,
+    ): Pair<SelectionState.FormatSelection?, Boolean> {
+        val matching = existing?.takeIf {
+            it.splitPlan?.parentUrl == route.normalizedUrl ||
+                it.previewModel?.sourceUrl == route.normalizedUrl
+        }
+        if (matching != null) return matching to false
+        if (tideDlBridge.imageHint(route).hint == ImageEntryPolicy.Hint.DIRECT_IMAGE) {
+            return imageFallbackSelection(url, preferences) to false
+        }
+        val info = DownloadUtil.fetchVideoInfoFromUrl(url = url, preferences = preferences)
+            .getOrNull()
+        if (info != null) {
+            return enrichFormatSelection(
+                url = url,
+                info = info,
+                preferences = preferences,
+                audioOnly = preferences.extractAudio,
+            ) to false
+        }
+        // probe 失败：图片兜底（纯图片帖常见）；兜底也无图才算 probeFailed。
+        val fallback = imageFallbackSelection(url, preferences)
+        return fallback to (fallback == null)
+    }
+
+    /** 纯图片勾选页的「下载已选图片」。 */
+    private fun downloadSelectedImages() {
+        val selection = mSelectionStateFlow.value as? SelectionState.FormatSelection ?: return
+        val adapter = schedulerAdapter
+        val imageSubtask = selection.splitPlan?.subtasks
+            ?.firstOrNull { it.engine == EngineId.NATIVE_IMAGE }
+        if (adapter == null || imageSubtask == null ||
+            (selection.previewModel?.selectedImageCount ?: 0) == 0
+        ) {
+            viewModelScope.launch { toastOnMain(R.string.tidedl_no_images_found) }
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val ok = enqueueImageSubtask(adapter, selection, imageSubtask)
+            if (!ok) toastOnMain(R.string.tidedl_enqueue_failed)
+        }
+        resetSelectionState()
+        hideDialog()
+    }
+
     private fun downloadWithPreset(
         urlList: List<String>,
         preferences: DownloadUtil.DownloadPreferences,
+        imageOnly: Boolean = false,
     ) {
-        // Stage-0 参数对照（仅对照，不执行）：入队前为每个链接生成 yt-dlp
-        // 参数并做不变量校验、记日志；校验问题只记日志，不阻塞入队。
-        // 命名建议同样只记日志（展示用）；实际下载仍用 yt-dlp -o 模板。
-        // 执行、状态、进度、取消、落库仍全部走 Seal 的 DownloaderV2。
-        val selection = mSelectionStateFlow.value as? SelectionState.FormatSelection
+        val existingSelection = mSelectionStateFlow.value as? SelectionState.FormatSelection
         viewModelScope.launch(Dispatchers.IO) {
             urlList.forEach { url ->
                 val route = tideDlBridge.route(url)
@@ -297,28 +503,65 @@ class DownloadDialogViewModel(
                         outputTemplate = DownloadUtil.BASENAME,
                     )
                 }.onFailure { Log.w(TAG, "TideDL 参数对照失败：$url", it) }
-                selection?.info?.let { info ->
-                    Log.d(
-                        TAG,
-                        "建议保存为：${tideDlBridge.suggestedOutputPath(info, preferences.extractAudio)}",
-                    )
+
+                val plan = ImageEntryPolicy.presetPlan(
+                    route = route,
+                    hasMatchingPreview = existingSelection?.let {
+                        it.splitPlan?.parentUrl == route.normalizedUrl ||
+                            it.previewModel?.sourceUrl == route.normalizedUrl
+                    } == true,
+                    imageOnly = imageOnly,
+                )
+
+                // 延期站点：纯图集/图片类型只提示不建任务；混合帖视频照下、
+                // 图片部分明示延期，不静默丢图也不假装支持。
+                if (plan == ImageEntryPolicy.PresetPlan.DEFERRED_NOTICE) {
+                    val notice = tideDlBridge.deferredNotice(route)
+                    if (notice != null) {
+                        toastOnMain(
+                            App.context.getString(
+                                R.string.tidedl_detected_deferred,
+                                notice.siteDisplayName,
+                            )
+                        )
+                    }
+                    if (route.kind == MediaKind.GALLERY || imageOnly) return@forEach
                 }
-                // 图片子任务：只认与当前链接匹配的拆分计划（多链接时防串）。
+
+                val needsResolve = plan == ImageEntryPolicy.PresetPlan.PROBE_THEN_DOWNLOAD ||
+                    plan == ImageEntryPolicy.PresetPlan.DIRECT_IMAGE_ONLY ||
+                    plan == ImageEntryPolicy.PresetPlan.USE_PREVIEW
+                val (selection, probeFailed) = if (needsResolve) {
+                    resolvePresetSelection(url, route, preferences, existingSelection)
+                } else {
+                    existingSelection?.takeIf {
+                        it.previewModel?.sourceUrl == route.normalizedUrl
+                    } to false
+                }
                 val imageSubtask = selection?.splitPlan
                     ?.takeIf { it.parentUrl == route.normalizedUrl }
                     ?.subtasks?.firstOrNull { it.engine == EngineId.NATIVE_IMAGE }
                 val adapter = schedulerAdapter
-                // 纯图集：只下图片，不建 yt-dlp 视频任务（否则 yt-dlp 会把图帖当视频下）。
-                if (route.kind == MediaKind.GALLERY && imageSubtask != null) {
-                    if (adapter != null) {
-                        enqueueImageSubtask(adapter, selection, imageSubtask)
+
+                // 纯图集 / 直链图片 / 用户选图片类型：只下图片。
+                if (imageOnly || route.kind == MediaKind.GALLERY ||
+                    plan == ImageEntryPolicy.PresetPlan.DIRECT_IMAGE_ONLY
+                ) {
+                    if (adapter != null && imageSubtask != null && selection != null) {
+                        val ok = enqueueImageSubtask(adapter, selection, imageSubtask)
+                        if (!ok) toastOnMain(R.string.tidedl_no_images_found)
                     } else {
-                        Log.w(TAG, "图片子任务无调度器，跳过：$url")
+                        Log.w(TAG, "图片任务无调度器或无图片：$url plan=$plan")
+                        toastOnMain(R.string.tidedl_no_images_found)
                     }
                     return@forEach
                 }
-                // 阶段 1：经调度器入队（Room 为事实来源，去重命中返回既有任务）；
-                // 适配器不可用/失败时回落 V2 直连，不阻塞下载。
+
+                // 混合帖图片识别失败：视频照下，但明示图片没下、去哪重试。
+                if (probeFailed && route.kind == MediaKind.MIXED_POST) {
+                    toastOnMain(R.string.tidedl_images_probe_failed)
+                }
+
                 if (adapter != null) {
                     var enqueued = false
                     val task = adapter.buildDownloadTask(
@@ -349,23 +592,19 @@ class DownloadDialogViewModel(
                         Log.w(TAG, "调度器入队失败，回落 V2 直连：$url", it)
                         runCatching { downloader.enqueue(sealTask) }
                             .onSuccess { enqueued = true }
-                            .onFailure { e ->
-                                Log.e(TAG, "V2 直连入队也失败：$url", e)
-                            }
+                            .onFailure { e -> Log.e(TAG, "V2 直连入队也失败：$url", e) }
                     }
-                    // 2026-12-10 修复：两路入队都失败时给用户可见提示，
-                    // 不要静默失败（之前只记日志，用户以为点了下载没反应）。
-                    if (!enqueued) {
-                        withContext(Dispatchers.Main) {
-                            App.context.makeToast(R.string.tidedl_enqueue_failed)
-                        }
-                    }
-                    // 混合帖：视频任务入队后，再入队图片子任务（同一组，失败单项可单独重试）。
-                    if (imageSubtask != null) {
+                    if (!enqueued) toastOnMain(R.string.tidedl_enqueue_failed)
+                    // 混合帖：视频入队后图片子任务同组入队（预设已 probe，
+                    // 不再因为没进格式页就丢图）。
+                    if (imageSubtask != null && selection != null) {
                         enqueueImageSubtask(adapter, selection, imageSubtask)
                     }
                 } else {
                     downloader.enqueue(Task(url = url, preferences = preferences))
+                    if (imageSubtask != null) {
+                        Log.w(TAG, "图片子任务无调度器，跳过：$url")
+                    }
                 }
             }
         }
@@ -380,11 +619,11 @@ class DownloadDialogViewModel(
         adapter: TideDlSchedulerAdapter,
         selection: SelectionState.FormatSelection?,
         imageSubtask: DownloadTask,
-    ) {
+    ): Boolean {
         val preview = selection?.previewModel
         if (preview == null) {
             Log.w(TAG, "图片子任务无预览模型，跳过：${imageSubtask.normalizedUrl}")
-            return
+            return false
         }
         val requests = tideDlBridge.buildImageRequests(
             preview,
@@ -393,11 +632,11 @@ class DownloadDialogViewModel(
         )
         if (requests.isEmpty()) {
             Log.i(TAG, "图片子任务无已选图片，跳过：${imageSubtask.normalizedUrl}")
-            return
+            return false
         }
-        adapter.enqueueImageTask(imageSubtask, requests).onFailure {
-            Log.w(TAG, "图片子任务入队失败：${imageSubtask.normalizedUrl}", it)
-        }
+        return adapter.enqueueImageTask(imageSubtask, requests)
+            .onFailure { Log.w(TAG, "图片子任务入队失败：${imageSubtask.normalizedUrl}", it) }
+            .isSuccess
     }
 
     private fun runCommand(

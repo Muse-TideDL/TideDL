@@ -26,6 +26,10 @@ import com.tidedl.core.preview.PreviewModel
 import com.tidedl.core.queue.DownloadTask
 import com.tidedl.core.router.LinkRouter
 import com.tidedl.core.router.MediaKind
+import com.tidedl.core.image.ImageEntryPolicy
+import com.tidedl.core.image.M1GalleryCheck
+import com.tidedl.core.image.M1GallerySupport
+import com.tidedl.core.image.UnsupportedGalleryNotice
 import com.tidedl.core.router.RouteResult
 
 private const val TAG = "TideDlBridge"
@@ -91,20 +95,25 @@ class TideDlBridge(
         val preview = SealPreviewMapper.toPreviewModel(input)
         // 混合帖拆成视频 + 图片两个子任务；纯图集走 single() 生成一个
         // NATIVE_IMAGE 任务（M2 延期站点返回空计划 + 提示，不建任务）。
-        val splitPlan = when (route.kind) {
-            MediaKind.MIXED_POST, MediaKind.GALLERY -> {
+        // 第五轮：只要预览里有图片就给拆分计划（用户选「图片」类型解析
+        // 普通帖子时也一样），不再只认路由判定的混合帖/图集。
+        val splitPlan = when {
+            route.kind == MediaKind.MIXED_POST || route.kind == MediaKind.GALLERY ||
+                preview.images.isNotEmpty() -> {
+                val imageOnlyPlan = route.kind == MediaKind.GALLERY ||
+                    (route.kind != MediaKind.MIXED_POST && preview.videoFormats.isEmpty())
                 val parent = DownloadTask.newQueued(
                     sourceUrl = route.normalizedUrl,
                     normalizedUrl = route.normalizedUrl,
-                    engine = if (route.kind == MediaKind.GALLERY) EngineId.NATIVE_IMAGE else EngineId.YTDLP,
-                    type = route.kind,
+                    engine = if (imageOnlyPlan) EngineId.NATIVE_IMAGE else EngineId.YTDLP,
+                    type = if (imageOnlyPlan) MediaKind.GALLERY else route.kind,
                     siteId = route.site?.id,
                     title = videoInfo.title.ifBlank { null },
                     author = videoInfo.uploader ?: videoInfo.channel,
                     thumbnailUrl = videoInfo.thumbnail,
                     postId = videoInfo.id.ifBlank { null },
                 )
-                if (route.kind == MediaKind.MIXED_POST) {
+                if (route.kind == MediaKind.MIXED_POST && !imageOnlyPlan) {
                     MixedPostSplitter.split(probe, parent).also { plan ->
                         Log.d(TAG, "混合帖拆分：group=${plan.groupId} 子任务=${plan.subtasks.size} " +
                             "警告=${plan.warnings}")
@@ -116,6 +125,33 @@ class TideDlBridge(
             else -> null
         }
         return Triple(probe, preview, splitPlan)
+    }
+
+    /** 图片入口自动识别提示（配置页/粘贴框共用，见 ImageEntryPolicy）。 */
+    fun imageHint(route: RouteResult): ImageEntryPolicy.HintResult =
+        ImageEntryPolicy.hintFor(route)
+
+    /** 延期站点（Pixiv 等）提示；非延期返回 null。 */
+    fun deferredNotice(route: RouteResult): UnsupportedGalleryNotice? =
+        (M1GallerySupport.check(route) as? M1GalleryCheck.Deferred)?.notice
+
+    /**
+     * 纯图片预览（直链图片 / probe 失败后图片兜底）：不依赖 yt-dlp 格式，
+     * 用合成 VideoInfo 走同一条 buildPreview，图片勾选与入队路径不变。
+     */
+    fun buildImageOnlyPreview(
+        route: RouteResult,
+        rawDumpJson: String?,
+        title: String? = null,
+    ): Triple<ProbeResult, PreviewModel, SplitPlan?> {
+        val info = VideoInfo(
+            id = route.postId ?: "",
+            title = title ?: route.site?.displayName ?: "",
+            formats = emptyList(),
+            webpageUrl = route.normalizedUrl,
+            originalUrl = route.normalizedUrl,
+        )
+        return buildPreview(route, info, rawDumpJson)
     }
 
     /** 由预览模型的已勾选图片生成下载请求（只含 selected=true 的项）。 */

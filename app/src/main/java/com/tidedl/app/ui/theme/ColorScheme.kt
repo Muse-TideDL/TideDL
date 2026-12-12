@@ -156,8 +156,8 @@ data class FixedColorRoles(
     }
 }
 
-/** TideDL brand seed color: ocean blue (replaces Seal green 0xa3d48d). */
-const val DEFAULT_SEED_COLOR = 0x2f7fc1
+/** TideDL brand seed color: tide teal-blue (拾潮潮汐感，深海蓝/青绿之间). */
+const val DEFAULT_SEED_COLOR = 0x147d8a
 
 /**
  * @return a [Color] generated using [Hct] algorithm, harmonized with `primary` color

@@ -4,6 +4,7 @@ import com.tidedl.core.integration.SealShellBridgeTest
 import com.tidedl.core.cookie.CookieStoreTest
 import com.tidedl.core.engine.EngineArgsTest
 import com.tidedl.core.image.ImageDownloaderTest
+import com.tidedl.core.image.ImageEntryPolicyTest
 import com.tidedl.core.image.NativeImageExtractorTest
 import com.tidedl.core.naming.FilenameBudgetTest
 import com.tidedl.core.naming.NamingTemplateTest
@@ -42,6 +43,7 @@ fun main() {
         PreviewModelTest.runAll(),
         SealShellBridgeTest.runAll(),
         ImageDownloaderTest.runAll(),
+        ImageEntryPolicyTest.runAll(),
     )
     var totalPassed = 0
     var totalFailed = 0

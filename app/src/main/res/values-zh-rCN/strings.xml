@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="video_url">视频链接</string>
+    <string name="video_url">视频 / 音频 / 图片链接</string>
     <string name="video_directory">视频目录</string>
     <string name="extract_audio">保存为音频</string>
     <string name="create_thumbnail">保存视频封面</string>
@@ -447,4 +447,20 @@
     <string name="tidedl_qr_scan_hint">将二维码对准取景框</string>
     <string name="tidedl_qr_no_link_found">该二维码中没有找到链接</string>
     <string name="tidedl_qr_camera_permission_required">扫码需要相机权限</string>
+    <string name="tidedl_image">图片</string>
+    <string name="tidedl_image_preset_desc">下载检测到的全部图片（有原图时下原图）</string>
+    <string name="tidedl_image_custom_desc">先看缩略图，勾选要下载的图片</string>
+    <string name="tidedl_detected_direct_image">已识别为图片链接，将下载原图</string>
+    <string name="tidedl_detected_gallery">已识别为图集，可预览并勾选图片</string>
+    <string name="tidedl_detected_mixed">已识别为帖子，视频和图片将一起下载；选「自定义」可勾选图片</string>
+    <string name="tidedl_detected_deferred">%1$s 图集将于 M2 支持，暂时还不能下载图片</string>
+    <string name="tidedl_detected_images">检测到 %1$d 张图片</string>
+    <string name="tidedl_download_images">下载 %1$d 张图片</string>
+    <string name="tidedl_download_selected_images">下载已选图片</string>
+    <string name="tidedl_no_images_found">这个链接里没有找到可下载的图片</string>
+    <string name="tidedl_images_probe_failed">图片识别失败，这次只下视频；可选「自定义」重试图片识别</string>
+    <string name="tidedl_image_only_note">纯图片帖，在下方勾选要下载的图片</string>
+    <string name="tidedl_home_subtitle">视频 · 音频 · 图片</string>
+    <string name="tidedl_empty_hint">粘贴视频、音频或图片链接，开始第一次下载</string>
+    <string name="tidedl_select_none">全不选</string>
 </resources>
