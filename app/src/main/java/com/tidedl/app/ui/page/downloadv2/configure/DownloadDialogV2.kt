@@ -28,6 +28,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -974,7 +976,15 @@ private fun ConfigurePage(
         }
     }
 
-    Column {
+    // 真机 bug 修复：内容变长（改名/定时/裁剪等）后下载按钮被挤出
+    // 底部弹窗可视区。中间内容独立滚动，ActionButtons 粘性固定底部
+    // 安全区（navigationBars + ime），键盘弹起也不被遮挡。
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier
+                .weight(1f, fill = false)
+                .verticalScroll(rememberScrollState())
+        ) {
         Column(modifier = modifier.padding(horizontal = 20.dp)) {
             Header(
                 modifier = Modifier.align(Alignment.CenterHorizontally),
@@ -1184,9 +1194,12 @@ private fun ConfigurePage(
         }
         var expanded by remember { mutableStateOf(false) }
         ExpandableTitle(expanded = expanded, onClick = { expanded = true }) { settingChips() }
+        }
 
         ActionButtons(
-            modifier = Modifier.padding(horizontal = 20.dp),
+            modifier = Modifier.padding(horizontal = 20.dp)
+                .navigationBarsPadding()
+                .imePadding(),
             canProceed = canProceed && clipValid,
             selectedType = selectedType,
             useFormatSelection = useFormatSelection,
@@ -1284,7 +1297,12 @@ fun ConfigurePagePlaylistVariant(
         )
     }
 
-    Column {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier
+                .weight(1f, fill = false)
+                .verticalScroll(rememberScrollState())
+        ) {
         Column(modifier = modifier.padding(horizontal = 20.dp)) {
             Header(
                 modifier = Modifier.align(Alignment.CenterHorizontally),
@@ -1324,8 +1342,11 @@ fun ConfigurePagePlaylistVariant(
             )
         }
 
+        }
         ActionButtons(
-            modifier = Modifier.padding(horizontal = 20.dp),
+            modifier = Modifier.padding(horizontal = 20.dp)
+                .navigationBarsPadding()
+                .imePadding(),
             canProceed = true,
             selectedType = selectedType,
             useFormatSelection = false,
