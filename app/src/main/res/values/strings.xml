@@ -496,7 +496,7 @@
     <string name="tidedl_duplicate_active_desc">This link is already queued or downloading. Keep the existing task?</string>
     <string name="tidedl_duplicate_download_anyway">Download again</string>
     <string name="tidedl_duplicate_keep_existing">Keep existing</string>
-    <string name="tidedl_backup_restore">Backup & restore</string>
+    <string name="tidedl_backup_restore">Backup &amp; restore</string>
     <string name="tidedl_backup_restore_desc">Export settings, history, failed links and templates; restore on a new phone</string>
     <string name="tidedl_backup_export">Export full backup</string>
     <string name="tidedl_backup_export_desc">Settings, download history, failed links, command templates. Cookies are never included — only site names, so you will sign in again after restoring</string>
