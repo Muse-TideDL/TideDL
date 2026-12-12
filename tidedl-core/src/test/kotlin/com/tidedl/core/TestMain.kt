@@ -4,6 +4,7 @@ import com.tidedl.core.backup.Batch1bPolicyTest
 import com.tidedl.core.integration.SealShellBridgeTest
 import com.tidedl.core.cookie.CookieStoreTest
 import com.tidedl.core.engine.EngineArgsTest
+import com.tidedl.core.engine.YoutubeFailureTest
 import com.tidedl.core.image.ImageDownloaderTest
 import com.tidedl.core.image.ImageEntryPolicyTest
 import com.tidedl.core.image.NativeImageExtractorTest
@@ -56,6 +57,7 @@ fun main() {
         Batch2PolicyTest.runAll(),
         Batch2bPolicyTest.runAll(),
         Batch3PolicyTest.runAll(),
+        YoutubeFailureTest.runAll(),
     )
     var totalPassed = 0
     var totalFailed = 0

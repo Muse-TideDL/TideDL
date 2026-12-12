@@ -69,6 +69,12 @@ object FailedLinkStore {
         if (!com.tidedl.core.update.IncognitoPolicy.shouldRecordFailedLink(privateMode)) {
             return
         }
+        // 第十二轮：YouTube 失败分类统计在此统一记（非 YouTube 链接
+        // 自动忽略；图片子任务原因为合成文本，不计入）。
+        if (source != "image") {
+            runCatching { YoutubeFailureStore.record(url, reason) }
+                .onFailure { Log.w(TAG, "记录 YouTube 失败统计失败", it) }
+        }
         ensureLoaded()
         val record = FailedLinkRecord(
             url = FailedLinkPolicy.sanitizeUrl(url),

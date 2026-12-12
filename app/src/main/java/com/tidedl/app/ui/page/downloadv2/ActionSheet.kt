@@ -266,6 +266,25 @@ fun SheetContent(
             )
         }
 
+        // 第十二轮：YouTube 任务失败时按分类给一行定向提示
+        // （非 YouTube / 未知分类不显示，不打扰通用错误流程）。
+        if (downloadState is Error) {
+            val ytHintRes = com.tidedl.core.engine.YoutubeFailureClassifier
+                .classifyForUrl(task.url, downloadState.throwable.message)
+                ?.let { com.tidedl.app.tidedl.youtubeFailureHintRes(it) }
+            if (ytHintRes != null) {
+                item(key = "YoutubeFailureHint") {
+                    Text(
+                        text = stringResource(ytHintRes),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                    )
+                }
+            }
+        }
+
         item {
             LazyRow(
                 modifier = Modifier.padding(top = 12.dp, bottom = 24.dp),

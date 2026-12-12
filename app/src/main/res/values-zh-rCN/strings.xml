@@ -610,4 +610,35 @@
     <string name="tidedl_burn_no_subtitle">未找到所选语言字幕，视频已下载但未烧录</string>
     <string name="tidedl_burn_failed">字幕烧录失败，保留未烧录的原视频</string>
     <string name="tidedl_burn_cancelled">烧录已取消，保留未烧录的原视频</string>
+
+    <string name="tidedl_yt_hint_bot">YouTube 把这次请求判成了机器人流量。去 Cookie 页登录 YouTube 并打开 Cookies 开关后重试</string>
+    <string name="tidedl_yt_hint_login">这个视频需要登录才能看。去 Cookie 页登录 YouTube 并打开 Cookies 开关后重试</string>
+    <string name="tidedl_yt_hint_po_token">YouTube 对这个视频要求 PO Token。导入登录后的 Cookie 可能绕过；也可以先更新 yt-dlp 再试</string>
+    <string name="tidedl_yt_hint_age">年龄限制视频：需要登录且账号满龄（Cookie 页登录）后重试</string>
+    <string name="tidedl_yt_hint_region">这个视频在当前地区不可看，换个网络或代理再试</string>
+    <string name="tidedl_yt_hint_private">这个视频是私人视频、已被删除或频道已终止，无法下载</string>
+    <string name="tidedl_yt_hint_rate">YouTube 正在限流这个网络。稍等一会儿、降低并发后再重试</string>
+    <string name="tidedl_yt_hint_network">网络问题。检查网络或代理后重试</string>
+    <string name="tidedl_yt_hint_format">所选格式不可用。更新 yt-dlp 或换一个格式再试</string>
+    <string name="tidedl_yt_cat_bot">机器人检测</string>
+    <string name="tidedl_yt_cat_login">需要登录</string>
+    <string name="tidedl_yt_cat_po_token">要求 PO Token</string>
+    <string name="tidedl_yt_cat_age">年龄限制</string>
+    <string name="tidedl_yt_cat_region">地区限制</string>
+    <string name="tidedl_yt_cat_private">私人/已删除</string>
+    <string name="tidedl_yt_cat_rate">限流</string>
+    <string name="tidedl_yt_cat_network">网络问题</string>
+    <string name="tidedl_yt_cat_format">格式不可用</string>
+    <string name="tidedl_yt_cat_unknown">未知原因</string>
+    <string name="tidedl_yt_section">YouTube</string>
+    <string name="tidedl_yt_env_info">yt-dlp %1$s · 已随包内置 QuickJS JavaScript 运行时，YouTube 签名/n 挑战解密开箱可用</string>
+    <string name="tidedl_yt_env_limits">未内置 PO Token 生成与 curl-cffi 浏览器指纹模拟。遇到 PO Token 要求或机器人检测时，当前办法是导入登录后的 Cookie</string>
+    <string name="tidedl_yt_stats_title">YouTube 失败统计（仅本机）</string>
+    <string name="tidedl_yt_stats_desc">按分类统计 YouTube 失败次数，仅存本机、不上传；无痕模式下不记录，成功下载不计数</string>
+    <string name="tidedl_yt_stats_total">共 %1$d 次失败</string>
+    <string name="tidedl_yt_stats_last">最近一次失败 %1$s</string>
+    <string name="tidedl_yt_stats_none">还没有记录到 YouTube 失败</string>
+    <string name="tidedl_yt_stats_count">%1$s · %2$d 次</string>
+    <string name="tidedl_yt_stats_clear">清零统计</string>
+    <string name="tidedl_yt_stats_cleared">YouTube 失败统计已清零</string>
 </resources>

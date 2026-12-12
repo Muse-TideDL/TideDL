@@ -620,4 +620,35 @@
     <string name="tidedl_burn_no_subtitle">No subtitles in the selected language; video downloaded without burning</string>
     <string name="tidedl_burn_failed">Subtitle burning failed; kept the original video</string>
     <string name="tidedl_burn_cancelled">Burning cancelled; kept the original video</string>
+
+    <string name="tidedl_yt_hint_bot">YouTube flagged this as bot traffic. Log in to YouTube on the Cookies page, turn on Cookies, then retry</string>
+    <string name="tidedl_yt_hint_login">This video needs a signed-in account. Log in to YouTube on the Cookies page, turn on Cookies, then retry</string>
+    <string name="tidedl_yt_hint_po_token">YouTube is asking for a PO Token for this video. Importing signed-in cookies may bypass it; also update yt-dlp</string>
+    <string name="tidedl_yt_hint_age">Age-restricted video: sign in with an account that is old enough (Cookies page), then retry</string>
+    <string name="tidedl_yt_hint_region">This video is not available in your region. Try another network or a proxy</string>
+    <string name="tidedl_yt_hint_private">This video is private, deleted, or its channel was terminated; it cannot be downloaded</string>
+    <string name="tidedl_yt_hint_rate">YouTube is rate-limiting this network. Wait a while, lower concurrency, then retry</string>
+    <string name="tidedl_yt_hint_network">Network problem. Check your connection or proxy, then retry</string>
+    <string name="tidedl_yt_hint_format">The requested format is unavailable. Update yt-dlp or pick another format</string>
+    <string name="tidedl_yt_cat_bot">Bot check</string>
+    <string name="tidedl_yt_cat_login">Login required</string>
+    <string name="tidedl_yt_cat_po_token">PO Token required</string>
+    <string name="tidedl_yt_cat_age">Age restricted</string>
+    <string name="tidedl_yt_cat_region">Region blocked</string>
+    <string name="tidedl_yt_cat_private">Private or removed</string>
+    <string name="tidedl_yt_cat_rate">Rate limited</string>
+    <string name="tidedl_yt_cat_network">Network</string>
+    <string name="tidedl_yt_cat_format">Format unavailable</string>
+    <string name="tidedl_yt_cat_unknown">Unknown</string>
+    <string name="tidedl_yt_section">YouTube</string>
+    <string name="tidedl_yt_env_info">yt-dlp %1$s · QuickJS JavaScript runtime is bundled, so YouTube signature/n-challenge solving works out of the box</string>
+    <string name="tidedl_yt_env_limits">PO Token generation and curl-cffi browser impersonation are not bundled. If YouTube asks for a PO Token or a bot check, importing signed-in cookies is the current workaround</string>
+    <string name="tidedl_yt_stats_title">YouTube failure stats (this device only)</string>
+    <string name="tidedl_yt_stats_desc">Counts of classified YouTube failures, stored only on this device and never uploaded. Not recorded in incognito mode; successes are not counted</string>
+    <string name="tidedl_yt_stats_total">Total %1$d failures</string>
+    <string name="tidedl_yt_stats_last">Last failure %1$s</string>
+    <string name="tidedl_yt_stats_none">No YouTube failures recorded yet</string>
+    <string name="tidedl_yt_stats_count">%1$s · %2$d</string>
+    <string name="tidedl_yt_stats_clear">Clear stats</string>
+    <string name="tidedl_yt_stats_cleared">YouTube failure stats cleared</string>
 </resources>

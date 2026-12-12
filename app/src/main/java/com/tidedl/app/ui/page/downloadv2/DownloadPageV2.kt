@@ -1181,7 +1181,20 @@ private fun FailedLinksSection(
                             modifier = Modifier.padding(top = 4.dp),
                         )
                     }
-                    if (com.tidedl.core.cookie.CookieHealth.looksLikeLoginFailure(
+                    // 第十二轮：YouTube 失败按分类给定向提示（由保存的
+                    // 原因摘要再分类，不另存分类字段）；非 YouTube 或
+                    // 未知分类时回落原有 Cookie 失效提示。
+                    val ytHintRes = com.tidedl.core.engine.YoutubeFailureClassifier
+                        .classifyForUrl(record.url, record.reason)
+                        ?.let { com.tidedl.app.tidedl.youtubeFailureHintRes(it) }
+                    if (ytHintRes != null) {
+                        Text(
+                            text = stringResource(ytHintRes),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.padding(top = 4.dp),
+                        )
+                    } else if (com.tidedl.core.cookie.CookieHealth.looksLikeLoginFailure(
                             record.reason
                         )
                     ) {

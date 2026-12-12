@@ -27,6 +27,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.tidedl.app.App
 import com.tidedl.app.R
 import com.tidedl.app.ui.common.Route
@@ -158,6 +159,78 @@ fun TroubleShootingPage(
                 )
                 if (showYtdlpDialog) {
                     YtdlpUpdateChannelDialog(onDismissRequest = { showYtdlpDialog = false })
+                }
+            }
+
+            // 第十二轮 alpha.11：YouTube 环境信息 + 本地失败分类统计。
+            // 如实说明随包能力边界（QuickJS 有、PO Token/curl-cffi 无），
+            // 统计仅本机 MMKV、无痕不记、可清零。
+            item { PreferenceSubtitle(text = stringResource(R.string.tidedl_yt_section)) }
+            item {
+                val ytStats by com.tidedl.app.tidedl.YoutubeFailureStore.statsFlow
+                    .collectAsStateWithLifecycle()
+                val ytdlpVersionText = remember {
+                    YoutubeDL.getInstance().version(context.applicationContext)
+                        ?: YT_DLP_VERSION.getString().ifBlank { "?" }
+                }
+                OutlinedCard(modifier = Modifier.padding(16.dp)) {
+                    PreferenceInfo(
+                        text = stringResource(R.string.tidedl_yt_env_info, ytdlpVersionText),
+                    )
+                    PreferenceInfo(
+                        text = stringResource(R.string.tidedl_yt_env_limits),
+                    )
+                    PreferenceItem(
+                        title = stringResource(R.string.tidedl_yt_stats_title),
+                        description = stringResource(R.string.tidedl_yt_stats_desc),
+                        icon = Icons.Outlined.Settings,
+                    )
+                    if (ytStats.total == 0) {
+                        PreferenceInfo(
+                            text = stringResource(R.string.tidedl_yt_stats_none),
+                        )
+                    } else {
+                        com.tidedl.core.engine.YoutubeFailureCategory.entries
+                            .filter { ytStats.countOf(it) > 0 }
+                            .forEach { category ->
+                                PreferenceItem(
+                                    title = stringResource(
+                                        R.string.tidedl_yt_stats_count,
+                                        stringResource(
+                                            com.tidedl.app.tidedl
+                                                .youtubeFailureLabelRes(category)
+                                        ),
+                                        ytStats.countOf(category),
+                                    ),
+                                    description = null,
+                                )
+                            }
+                        PreferenceItem(
+                            title = stringResource(
+                                R.string.tidedl_yt_stats_total, ytStats.total
+                            ),
+                            description = if (ytStats.lastFailureAtMillis > 0L) {
+                                stringResource(
+                                    R.string.tidedl_yt_stats_last,
+                                    java.text.SimpleDateFormat(
+                                        "yyyy-MM-dd HH:mm", java.util.Locale.getDefault()
+                                    ).format(java.util.Date(ytStats.lastFailureAtMillis)),
+                                )
+                            } else {
+                                null
+                            },
+                        )
+                        PreferenceItem(
+                            title = stringResource(R.string.tidedl_yt_stats_clear),
+                            description = null,
+                            icon = Icons.Outlined.Settings,
+                            onClick = {
+                                com.tidedl.app.tidedl.YoutubeFailureStore.clear()
+                                context.makeToast(R.string.tidedl_yt_stats_cleared)
+                            },
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
                 }
             }
 
