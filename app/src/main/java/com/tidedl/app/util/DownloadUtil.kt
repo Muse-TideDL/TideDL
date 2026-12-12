@@ -1256,7 +1256,7 @@ object DownloadUtil {
 
     /** 解析 ffmpeg 进度行 time=HH:MM:SS.ss。 */
     private fun parseFfmpegTimeSec(line: String): Double? {
-        val match = Regex("time=(\d+):(\d+):(\d+(?:\.\d+)?)").find(line) ?: return null
+        val match = Regex("""time=(\d+):(\d+):(\d+(?:\.\d+)?)""").find(line) ?: return null
         val (h, m, s) = match.destructured
         return h.toDouble() * 3600 + m.toDouble() * 60 + s.toDouble()
     }
