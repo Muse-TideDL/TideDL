@@ -1220,8 +1220,21 @@ object DownloadUtil {
         progressCallback: ((Float, Long, String) -> Unit)?,
     ): Pair<Int, String> {
         val process = try {
+            // 随包 ffmpeg 是 nativeLibraryDir 里的 libffmpeg.so，依赖的
+            // 共享库由 FFmpeg.init 解压到 filesDir；直接 ProcessBuilder
+            // 时要把这些目录加进 LD_LIBRARY_PATH，否则加载失败。
+            val libraryDirs = mutableListOf(context.applicationInfo.nativeLibraryDir)
+            runCatching {
+                context.filesDir.walkTopDown().maxDepth(4)
+                    .filter { it.isFile && it.name.startsWith("libavcodec") }
+                    .forEach { it.parentFile?.absolutePath?.let(libraryDirs::add) }
+            }
             ProcessBuilder(listOf(ffmpeg.absolutePath) + args)
                 .redirectErrorStream(true)
+                .apply {
+                    environment()["LD_LIBRARY_PATH"] =
+                        libraryDirs.distinct().joinToString(":")
+                }
                 .start()
         } catch (e: Exception) {
             Log.w(TAG, "启动 ffmpeg 失败", e)
