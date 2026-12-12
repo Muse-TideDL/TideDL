@@ -96,8 +96,14 @@ fun AppEntry(dialogViewModel: DownloadDialogViewModel) {
         }
     }
 
-    if (sheetState is DownloadDialogViewModel.SheetState.Configure) {
-        if (navController.currentDestination?.route != Route.HOME) {
+    // Only return HOME once when the configure sheet is first shown (e.g. via a
+    // share intent from another page). Running this guard during composition
+    // re-popped every later navigation while sheetState stayed Configure,
+    // which made drawer taps appear to do nothing after a download.
+    LaunchedEffect(sheetState) {
+        if (sheetState is DownloadDialogViewModel.SheetState.Configure &&
+            navController.currentDestination?.route != Route.HOME
+        ) {
             navController.popBackStack(route = Route.HOME, inclusive = false, saveState = true)
         }
     }

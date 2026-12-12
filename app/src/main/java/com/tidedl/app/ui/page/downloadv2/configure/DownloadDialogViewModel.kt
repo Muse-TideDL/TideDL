@@ -421,6 +421,13 @@ class DownloadDialogViewModel(
                 cancel()
             }
 
+            // Reset Configure when the sheet goes away (preset download or
+            // dismissal); leaving it set made AppEntry bounce all later
+            // navigation back to HOME. showDialog() sets the next state.
+            is SheetState.Configure -> {
+                mSheetStateFlow.update { SheetState.InputUrl }
+            }
+
             else -> {}
         }
     }
