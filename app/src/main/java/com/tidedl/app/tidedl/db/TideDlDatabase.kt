@@ -107,6 +107,8 @@ data class DownloadTaskEntity(
     val scheduledAtMillis: Long?,
     val clipSections: String?,
     val clipPrecise: Boolean?,
+    // 第十一轮字幕烧录，DB v4 新增列。
+    val burnSubtitle: Boolean?,
     val createdAtMillis: Long,
     val updatedAtMillis: Long,
 )
@@ -119,6 +121,40 @@ data class DownloadTaskEntity(
 data class LegacyIdMapEntity(
     @PrimaryKey @ColumnInfo(name = "seal_id") val sealId: String,
     @ColumnInfo(name = "task_id") val taskId: String,
+)
+
+/** `subscriptions` 的 Room 实体（第十一轮订阅源监控，DB v4 新增表）。 */
+@Entity(
+    tableName = "subscriptions",
+    indices = [Index(value = ["normalizedUrl"], unique = true, name = "index_subscriptions_url")],
+)
+data class SubscriptionEntity(
+    @PrimaryKey val id: String,
+    /** 用户添加的原始链接（展示用）。 */
+    val sourceUrl: String,
+    /** 归一化链接（检查与去重用，唯一索引防重复添加同一源）。 */
+    val normalizedUrl: String,
+    /** 源名称（首次检查后回填频道/播放列表标题；未检查时为链接）。 */
+    val title: String?,
+    /** 下载类型：VIDEO / AUDIO / IMAGE（SubscriptionMode 名）。 */
+    val mode: String,
+    /** 检查间隔分钟：60 / 360 / 1440（SubscriptionPolicy 选项）。 */
+    val intervalMinutes: Int,
+    val enabled: Boolean,
+    /** 仅 Wi-Fi（非计量网络）检查。 */
+    val wifiOnly: Boolean,
+    /** 首次添加下最新 N 条（0 = 只记录现状不回溯，默认）。 */
+    val firstRunLatest: Int,
+    /** 是否已完成首次检查（false 时下次检查走首次策略）。 */
+    val firstRunDone: Boolean,
+    /** 已见条目键（SubscriptionPolicy.encodeSeenKeys 编码，上限 500）。 */
+    val seenKeys: String,
+    val lastCheckAtMillis: Long,
+    /** 最近一次检查结果文案（新入队数/无新内容/失败原因，已清洗）。 */
+    val lastResult: String?,
+    val consecutiveFailures: Int,
+    val createdAtMillis: Long,
+    val updatedAtMillis: Long,
 )
 
 // ------------------------------------------------------------------
@@ -164,6 +200,7 @@ fun DownloadTask.toEntity(): DownloadTaskEntity = DownloadTaskEntity(
     scheduledAtMillis = scheduledAtMillis,
     clipSections = clipSections,
     clipPrecise = clipPrecise,
+    burnSubtitle = burnSubtitle,
     createdAtMillis = createdAtMillis,
     updatedAtMillis = updatedAtMillis,
 )
@@ -207,6 +244,7 @@ fun DownloadTaskEntity.toDownloadTask(): DownloadTask = DownloadTask(
     scheduledAtMillis = scheduledAtMillis,
     clipSections = clipSections,
     clipPrecise = clipPrecise,
+    burnSubtitle = burnSubtitle,
     createdAtMillis = createdAtMillis,
     updatedAtMillis = updatedAtMillis,
 )
@@ -320,19 +358,42 @@ interface LegacyIdDao {
     fun getAll(): List<LegacyIdMapEntity>
 }
 
+@Dao
+interface SubscriptionDao {
+    @Insert(onConflict = androidx.room.OnConflictStrategy.REPLACE)
+    fun upsert(subscription: SubscriptionEntity)
+
+    @Query("SELECT * FROM subscriptions ORDER BY createdAtMillis ASC")
+    fun getAll(): List<SubscriptionEntity>
+
+    @Query("SELECT * FROM subscriptions WHERE id = :id")
+    fun getById(id: String): SubscriptionEntity?
+
+    @Query("SELECT * FROM subscriptions WHERE normalizedUrl = :normalizedUrl")
+    fun getByNormalizedUrl(normalizedUrl: String): SubscriptionEntity?
+
+    @Query("DELETE FROM subscriptions WHERE id = :id")
+    fun deleteById(id: String): Int
+}
+
 // ------------------------------------------------------------------
 // 数据库
 // ------------------------------------------------------------------
 
 @Database(
-    entities = [DownloadTaskEntity::class, LegacyIdMapEntity::class],
-    version = 3,
+    entities = [
+        DownloadTaskEntity::class,
+        LegacyIdMapEntity::class,
+        SubscriptionEntity::class,
+    ],
+    version = 4,
     exportSchema = true,
 )
 @TypeConverters(TideDlConverters::class)
 abstract class TideDlDatabase : RoomDatabase() {
     abstract fun taskDao(): TaskDao
     abstract fun legacyIdDao(): LegacyIdDao
+    abstract fun subscriptionDao(): SubscriptionDao
 }
 
 /**
@@ -361,6 +422,35 @@ val TIDEDL_MIGRATION_2_3 = object : Migration(2, 3) {
         db.execSQL("ALTER TABLE download_tasks ADD COLUMN scheduledAtMillis INTEGER")
         db.execSQL("ALTER TABLE download_tasks ADD COLUMN clipSections TEXT")
         db.execSQL("ALTER TABLE download_tasks ADD COLUMN clipPrecise INTEGER")
+    }
+}
+
+/** 订阅表建表 SQL（迁移与新装建库共用口径；Room 新装按实体自动建）。 */
+const val SUBSCRIPTIONS_CREATE_SQL: String =
+    "CREATE TABLE IF NOT EXISTS `subscriptions` (" +
+        "`id` TEXT NOT NULL, `sourceUrl` TEXT NOT NULL, " +
+        "`normalizedUrl` TEXT NOT NULL, `title` TEXT, `mode` TEXT NOT NULL, " +
+        "`intervalMinutes` INTEGER NOT NULL, `enabled` INTEGER NOT NULL, " +
+        "`wifiOnly` INTEGER NOT NULL, `firstRunLatest` INTEGER NOT NULL, " +
+        "`firstRunDone` INTEGER NOT NULL, `seenKeys` TEXT NOT NULL, " +
+        "`lastCheckAtMillis` INTEGER NOT NULL, `lastResult` TEXT, " +
+        "`consecutiveFailures` INTEGER NOT NULL, " +
+        "`createdAtMillis` INTEGER NOT NULL, `updatedAtMillis` INTEGER NOT NULL, " +
+        "PRIMARY KEY(`id`))"
+
+const val SUBSCRIPTIONS_INDEX_SQL: String =
+    "CREATE UNIQUE INDEX IF NOT EXISTS `index_subscriptions_url` " +
+        "ON `subscriptions` (`normalizedUrl`)"
+
+/**
+ * v3 → v4（第十一轮）：download_tasks 加字幕烧录列（可空，旧任务
+ * 读出 null = 不烧录）+ 新建 subscriptions 订阅表。旧任务不丢。
+ */
+val TIDEDL_MIGRATION_3_4 = object : Migration(3, 4) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE download_tasks ADD COLUMN burnSubtitle INTEGER")
+        db.execSQL(SUBSCRIPTIONS_CREATE_SQL)
+        db.execSQL(SUBSCRIPTIONS_INDEX_SQL)
     }
 }
 

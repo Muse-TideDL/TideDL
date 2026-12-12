@@ -26,6 +26,7 @@ object TaskFactory {
         selectedAutoCaptions: List<String>,
         scheduledAtMillis: Long = 0L,
         clipPrecise: Boolean = false,
+        burnSubtitle: Boolean = false,
     ): TaskWithState {
         val fileSize =
             formatList.fold(.0) { acc, format ->
@@ -58,10 +59,15 @@ object TaskFactory {
                         extractAudio = extractAudio || audioOnly,
                         scheduledAtMillis = scheduledAtMillis,
                         clipPrecise = clipPrecise,
+                        burnSubtitle = burnSubtitle,
                     )
                 }
                 .run {
-                    if (subtitleLanguage.isNotEmpty()) {
+                    if (burnSubtitle && subtitleLanguage.isEmpty()) {
+                        // 烧录但格式页没选字幕：沿用字幕设置的语言，
+                        // 强制下载字幕供烧录（无字幕时下载后如实提示）。
+                        copy(downloadSubtitle = true)
+                    } else if (subtitleLanguage.isNotEmpty()) {
                         copy(
                             downloadSubtitle = true,
                             autoSubtitle = selectedAutoCaptions.isNotEmpty(),

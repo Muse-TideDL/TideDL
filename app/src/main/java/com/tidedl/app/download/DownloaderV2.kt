@@ -390,7 +390,10 @@ class DownloaderV2Impl(
     private fun Task.cancelImpl(): Boolean {
         when (val preState = downloadState) {
             is DownloadState.Cancelable -> {
-                val res = YoutubeDL.destroyProcessById(preState.taskId)
+                // 第十一轮：烧录阶段 yt-dlp 进程已结束，取消要停 ffmpeg，
+                // 否则暂停/取消在重编码期间点了没反应。
+                val res = YoutubeDL.destroyProcessById(preState.taskId) ||
+                    DownloadUtil.cancelBurnProcess(preState.taskId)
                 if (res) {
                     preState.job.cancel()
                     val progress = if (preState is Running) preState.progress else null

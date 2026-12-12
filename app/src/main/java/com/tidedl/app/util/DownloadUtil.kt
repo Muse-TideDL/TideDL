@@ -33,6 +33,7 @@ import com.tidedl.app.util.PreferenceUtil.updateBoolean
 import com.tidedl.core.naming.FilenameBudget
 import com.tidedl.core.naming.RenamePolicy
 import com.tidedl.core.probe.ProbeCache
+import com.tidedl.core.queue.SubtitleBurnPolicy
 import com.tidedl.core.router.LinkRouter
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLException
@@ -42,7 +43,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import java.io.File
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 object DownloadUtil {
 
@@ -156,8 +159,11 @@ object DownloadUtil {
     fun getPlaylistOrVideoInfoWithJson(
         playlistURL: String,
         downloadPreferences: DownloadPreferences = DownloadPreferences.createFromPreferences(),
+        // 第十一轮订阅检查：后台静默（不 toast）+ 条目上限（不全量拉）。
+        showToast: Boolean = true,
+        playlistEnd: Int? = null,
     ): Result<Pair<YoutubeDLInfo, String>> {
-        val cacheKey = probeCacheKey("flat", playlistURL, null, downloadPreferences)
+        val cacheKey = probeCacheKey("flat${playlistEnd ?: ""}", playlistURL, null, downloadPreferences)
         probeCache.get(cacheKey)?.let { cached ->
             Log.i(PERF_TAG, "probe cache hit (flat) url=$playlistURL")
             return runCatching { parsePlaylistOrVideoInfo(cached) to cached }
@@ -167,10 +173,15 @@ object DownloadUtil {
             if (downloadPreferences.cookies) leaseCookieFile(playlistURL) else null
         return try {
             YoutubeDL.runCatching {
-                ToastUtil.makeToastSuspend(context.getString(R.string.fetching_playlist_info))
+                if (showToast) {
+                    ToastUtil.makeToastSuspend(context.getString(R.string.fetching_playlist_info))
+                }
                 val request = YoutubeDLRequest(playlistURL)
                 with(request) {
                     addOption("--flat-playlist")
+                    if (playlistEnd != null && playlistEnd > 0) {
+                        addOption("--playlist-end", playlistEnd)
+                    }
                     addOption("--dump-single-json")
                     addOption("-o", BASENAME)
                     addOption("-R", "1")
@@ -223,8 +234,12 @@ object DownloadUtil {
     fun getPlaylistOrVideoInfo(
         playlistURL: String,
         downloadPreferences: DownloadPreferences = DownloadPreferences.createFromPreferences(),
+        showToast: Boolean = true,
+        playlistEnd: Int? = null,
     ): Result<YoutubeDLInfo> =
-        getPlaylistOrVideoInfoWithJson(playlistURL, downloadPreferences).map { it.first }
+        getPlaylistOrVideoInfoWithJson(
+            playlistURL, downloadPreferences, showToast, playlistEnd,
+        ).map { it.first }
 
     /**
      * 组装一次 probe 请求（--dump-single-json / --dump-json）。
@@ -401,6 +416,9 @@ object DownloadUtil {
         // 缺字段时用默认值，兼容 MMKV 备份恢复）。
         val scheduledAtMillis: Long = 0L,
         val clipPrecise: Boolean = false,
+        // 第十一轮字幕烧录（默认关；只由配置页/格式页每任务开关设置，
+        // 全局偏好只决定开关预选，不直接让所有下载都烧录）。
+        val burnSubtitle: Boolean = false,
     ) {
         companion object {
             val EMPTY =
@@ -562,8 +580,26 @@ object DownloadUtil {
                 } else {
                     applyFormatSorter(this, toFormatSorter())
                 }
-                if (downloadSubtitle) {
-                    if (autoSubtitle) {
+                // 第十一轮字幕烧录：开启时强制写字幕文件并转 srt、
+                // 不嵌入（烧录替代嵌入，下载后 ffmpeg 硬字幕重编码）；
+                // 未开启时口径与既有完全一致（见 SubtitleBurnPolicy）。
+                val burn = SubtitleBurnPolicy.shouldBurn(burnSubtitle, extractAudio, splitByChapter)
+                val subArgs = SubtitleBurnPolicy.ytDlpSubtitleArgs(
+                    burnEnabled = burn,
+                    downloadSubtitle = downloadSubtitle,
+                    autoSubtitle = autoSubtitle,
+                    embedSubtitle = embedSubtitle,
+                    keepSubtitle = keepSubtitle,
+                    convertSubtitleFormat = when (convertSubtitle) {
+                        CONVERT_ASS -> "ass"
+                        CONVERT_SRT -> "srt"
+                        CONVERT_VTT -> "vtt"
+                        CONVERT_LRC -> "lrc"
+                        else -> null
+                    },
+                )
+                if (subArgs.writeSubs || subArgs.embedSubs || subArgs.writeAutoSubs) {
+                    if (subArgs.writeAutoSubs) {
                         addOption("--write-auto-subs")
                         if (!autoTranslatedSubtitles) {
                             addOption("--extractor-args", "youtube:skip=translated_subs")
@@ -572,23 +608,15 @@ object DownloadUtil {
                     subtitleLanguage
                         .takeIf { it.isNotEmpty() }
                         ?.let { addOption("--sub-langs", it) }
-                    if (embedSubtitle) {
+                    if (subArgs.embedSubs) {
                         addOption("--embed-subs")
-                        if (keepSubtitle) {
-                            addOption("--write-subs")
-                        }
-                    } else {
+                    }
+                    if (subArgs.writeSubs) {
                         addOption("--write-subs")
                     }
-                    when (convertSubtitle) {
-                        CONVERT_ASS -> addOption("--convert-subs", "ass")
-                        CONVERT_SRT -> addOption("--convert-subs", "srt")
-                        CONVERT_VTT -> addOption("--convert-subs", "vtt")
-                        CONVERT_LRC -> addOption("--convert-subs", "lrc")
-                        else -> {}
-                    }
+                    subArgs.convertTo?.let { addOption("--convert-subs", it) }
                 }
-                if (mergeToMkv) {
+                if (mergeToMkv && !burn) {
                     addOption("--remux-video", "mkv")
                     addOption("--merge-output-format", "mkv")
                 }
@@ -798,6 +826,20 @@ object DownloadUtil {
                 val request = YoutubeDLRequest(url)
                 val pathBuilder = StringBuilder()
                 val outputBuilder = StringBuilder()
+                // 第十一轮烧录：下载前快照目录，下载后 diff 出本次产物
+                // （标题截断/改名/裁剪后缀都靠 diff，不靠文件名猜）。
+                var burnSnapshot: Map<String, Pair<Long, Long>> = emptyMap()
+                fun burnDir(): File =
+                    if (sdcard) context.getSdcardTempDir(videoInfo.id)
+                    else File(pathBuilder.toString())
+                fun burnStep(): Result<Unit> = burnSubtitlesIfNeeded(
+                    preferences = this,
+                    videoInfo = videoInfo,
+                    taskId = taskId,
+                    downloadDir = burnDir(),
+                    snapshot = burnSnapshot,
+                    progressCallback = progressCallback,
+                )
 
                 request
                     .apply {
@@ -930,6 +972,9 @@ object DownloadUtil {
                         for (s in request.buildCommand()) Log.d(TAG, s)
                     }
                     .runCatching {
+                        if (SubtitleBurnPolicy.shouldBurn(burnSubtitle, extractAudio, splitByChapter)) {
+                            burnSnapshot = snapshotDirectory(burnDir())
+                        }
                         YoutubeDL.getInstance()
                             .execute(request = this, processId = taskId, callback = progressCallback)
                     }
@@ -940,6 +985,7 @@ object DownloadUtil {
                                     true
                         ) {
                             th.printStackTrace()
+                            burnStep().onFailure { return Result.failure(it) }
                             onFinishDownloading(
                                 preferences = this,
                                 videoInfo = videoInfo,
@@ -948,6 +994,10 @@ object DownloadUtil {
                             )
                         } else Result.failure(th)
                     }
+                // 第十一轮烧录后处理：在入库/媒体扫描/SD 卡搬移之前，
+                // 产物替换为硬字幕版；无字幕/烧录失败保留原视频并明示，
+                // 只有用户取消/暂停才让任务按取消结算。
+                burnStep().onFailure { return Result.failure(it) }
                 return onFinishDownloading(
                     preferences = this,
                     videoInfo = videoInfo,
@@ -958,6 +1008,257 @@ object DownloadUtil {
         } finally {
             cookieLease?.let { releaseCookieFile(it) }
         }
+    }
+
+    // ------------------------------------------------------------------
+    // 第十一轮字幕烧录后处理（ffmpeg subtitles 滤镜，硬字幕重编码）
+    // ------------------------------------------------------------------
+
+    /** 在途烧录进程（taskId → Process），暂停/取消时杀掉。 */
+    private val burnProcesses = ConcurrentHashMap<String, Process>()
+    private val burnCancelled = ConcurrentHashMap.newKeySet<String>()
+
+    /**
+     * 暂停/取消时停掉烧录进程。返回是否确有在途烧录被停
+     * （DownloaderV2 据此决定取消是否生效：烧录阶段 yt-dlp 进程
+     * 已结束，destroyProcessById 会返回 false）。
+     */
+    fun cancelBurnProcess(taskId: String): Boolean {
+        val process = burnProcesses[taskId] ?: return false
+        burnCancelled += taskId
+        process.destroy()
+        return true
+    }
+
+    private fun snapshotDirectory(dir: File): Map<String, Pair<Long, Long>> {
+        if (!dir.isDirectory) return emptyMap()
+        return runCatching {
+            dir.walkTopDown().maxDepth(3)
+                .filter { it.isFile }
+                .associate { it.absolutePath to (it.lastModified() to it.length()) }
+        }.getOrDefault(emptyMap())
+    }
+
+    /**
+     * 烧录本次下载产物。结果口径：
+     * - 未开启/纯音频/章节拆分：直接成功（SKIPPED 不打扰）。
+     * - 无字幕/ffmpeg 失败：保留原视频、toast + 日志如实说明，任务仍成功
+     *   （视频本身下好了，不假装烧录成功，也不把任务打成失败）。
+     * - 用户取消/暂停：返回 failure(CanceledException)，任务按取消结算，
+     *   原视频保留（下次继续会重新下载/烧录）。
+     */
+    private fun burnSubtitlesIfNeeded(
+        preferences: DownloadPreferences,
+        videoInfo: VideoInfo,
+        taskId: String,
+        downloadDir: File,
+        snapshot: Map<String, Pair<Long, Long>>,
+        progressCallback: ((Float, Long, String) -> Unit)?,
+    ): Result<Unit> {
+        if (!SubtitleBurnPolicy.shouldBurn(
+                preferences.burnSubtitle, preferences.extractAudio, preferences.splitByChapter,
+            )
+        ) {
+            return Result.success(Unit)
+        }
+        val current = snapshotDirectory(downloadDir)
+        val newFiles = current.keys
+            .filter { path -> snapshot[path] != current[path] }
+            .map { File(it) }
+            .filter { it.isFile }
+        val videos = newFiles.filter { SubtitleBurnPolicy.isVideoFileName(it.name) }
+        if (videos.isEmpty()) {
+            Log.w(TAG, "烧录：未找到本次视频产物，跳过（dir=$downloadDir）")
+            toastBurnOutcome(SubtitleBurnPolicy.BurnOutcome.NO_SUBTITLE)
+            return Result.success(Unit)
+        }
+        val preferredLangs = preferences.subtitleLanguage
+            .split(",")
+            .map { it.trim().substringBefore(".").substringBefore("*") }
+            .filter { it.isNotEmpty() }
+        var burned = 0
+        var noSubtitle = 0
+        var failed = 0
+        for (video in videos) {
+            val siblings = newFiles
+                .filter { it.parentFile?.absolutePath == video.parentFile?.absolutePath }
+                .map { it.name }
+            val subtitleName = SubtitleBurnPolicy.pickSubtitleFile(
+                video.name, siblings, preferredLangs,
+            )
+            if (subtitleName == null) {
+                noSubtitle++
+                Log.w(TAG, "烧录：${video.name} 无所选语言字幕，未烧录")
+                continue
+            }
+            val subtitle = File(video.parentFile, subtitleName)
+            when (runFfmpegBurn(video, subtitle, preferences, videoInfo, taskId, progressCallback)) {
+                SubtitleBurnPolicy.BurnOutcome.BURNED -> {
+                    burned++
+                    if (!preferences.keepSubtitle) {
+                        runCatching { subtitle.delete() }
+                    }
+                }
+                SubtitleBurnPolicy.BurnOutcome.CANCELLED -> {
+                    toastBurnOutcome(SubtitleBurnPolicy.BurnOutcome.CANCELLED)
+                    return Result.failure(YoutubeDL.CanceledException())
+                }
+                else -> failed++
+            }
+        }
+        val outcome = when {
+            burned > 0 && noSubtitle == 0 && failed == 0 ->
+                SubtitleBurnPolicy.BurnOutcome.BURNED
+            burned == 0 && failed > 0 -> SubtitleBurnPolicy.BurnOutcome.FFMPEG_FAILED
+            burned == 0 -> SubtitleBurnPolicy.BurnOutcome.NO_SUBTITLE
+            else -> SubtitleBurnPolicy.BurnOutcome.BURNED
+        }
+        Log.i(TAG, "烧录完成：成功 $burned，无字幕 $noSubtitle，失败 $failed")
+        toastBurnOutcome(outcome)
+        return Result.success(Unit)
+    }
+
+    private fun toastBurnOutcome(outcome: SubtitleBurnPolicy.BurnOutcome) {
+        val text = context.getString(
+            when (outcome) {
+                SubtitleBurnPolicy.BurnOutcome.BURNED -> R.string.tidedl_burn_done
+                SubtitleBurnPolicy.BurnOutcome.NO_SUBTITLE -> R.string.tidedl_burn_no_subtitle
+                SubtitleBurnPolicy.BurnOutcome.FFMPEG_FAILED -> R.string.tidedl_burn_failed
+                SubtitleBurnPolicy.BurnOutcome.CANCELLED -> R.string.tidedl_burn_cancelled
+                SubtitleBurnPolicy.BurnOutcome.SKIPPED -> return
+            }
+        )
+        ToastUtil.makeToastSuspend(text)
+    }
+
+    /** 随包 ffmpeg 二进制：youtubedl-android 以 libffmpeg.so 形式随包。 */
+    private fun findFfmpegBinary(): File? {
+        val candidates = mutableListOf(
+            File(context.applicationInfo.nativeLibraryDir, "libffmpeg.so"),
+        )
+        runCatching {
+            context.filesDir.walkTopDown().maxDepth(3)
+                .filter { it.isFile && (it.name == "libffmpeg.so" || it.name == "ffmpeg") }
+                .forEach { candidates += it }
+        }
+        return candidates.firstOrNull { it.isFile && it.canExecute() }
+            ?: candidates.firstOrNull { it.isFile }
+    }
+
+    private fun runFfmpegBurn(
+        video: File,
+        subtitle: File,
+        preferences: DownloadPreferences,
+        videoInfo: VideoInfo,
+        taskId: String,
+        progressCallback: ((Float, Long, String) -> Unit)?,
+    ): SubtitleBurnPolicy.BurnOutcome {
+        val ffmpeg = findFfmpegBinary()
+        if (ffmpeg == null) {
+            Log.w(TAG, "烧录：未找到随包 ffmpeg，保留原视频")
+            return SubtitleBurnPolicy.BurnOutcome.FFMPEG_FAILED
+        }
+        val tempOut = File(video.parentFile, SubtitleBurnPolicy.burnedTempName(video.name))
+        val durationSec = if (preferences.videoClips.isNotEmpty()) {
+            preferences.videoClips.sumOf { (it.end - it.start).coerceAtLeast(0) }.toDouble()
+        } else {
+            videoInfo.duration ?: 0.0
+        }
+        // 首选 libx264；随包 ffmpeg 无此编码器时以 mpeg4 兜底重试一次。
+        for (encoder in listOf("libx264", "mpeg4")) {
+            val args = SubtitleBurnPolicy.ffmpegArgs(
+                video.absolutePath, subtitle.absolutePath, tempOut.absolutePath, encoder,
+            )
+            val (exitCode, output) = runFfmpegProcess(
+                ffmpeg, args, taskId, durationSec, progressCallback,
+            )
+            if (burnCancelled.remove(taskId)) {
+                runCatching { tempOut.delete() }
+                return SubtitleBurnPolicy.BurnOutcome.CANCELLED
+            }
+            if (exitCode == 0 && tempOut.isFile && tempOut.length() > 0L) {
+                val finalFile = File(
+                    video.parentFile, SubtitleBurnPolicy.burnedFinalName(video.name),
+                )
+                // 先把烧录产物改名顶上（Linux rename 原子替换同名文件），
+                // 成功后再删原视频；改名失败原视频完好，不丢数据。
+                val replaced = runCatching {
+                    val renamed = tempOut.renameTo(finalFile) ||
+                        run {
+                            if (finalFile.exists()) finalFile.delete()
+                            tempOut.renameTo(finalFile)
+                        }
+                    if (renamed && video.absolutePath != finalFile.absolutePath) {
+                        video.delete()
+                    }
+                    renamed
+                }.getOrDefault(false)
+                if (replaced && finalFile.isFile) {
+                    Log.i(TAG, "烧录成功：${finalFile.name}（encoder=$encoder）")
+                    return SubtitleBurnPolicy.BurnOutcome.BURNED
+                }
+                Log.w(TAG, "烧录产物替换失败：${video.name}")
+                runCatching { tempOut.delete() }
+                return SubtitleBurnPolicy.BurnOutcome.FFMPEG_FAILED
+            }
+            runCatching { tempOut.delete() }
+            if (encoder == "libx264" && SubtitleBurnPolicy.isUnknownEncoder(output)) {
+                Log.w(TAG, "随包 ffmpeg 无 libx264，改用 mpeg4 重试烧录")
+                continue
+            }
+            Log.w(TAG, "烧录失败 exit=$exitCode：${output.takeLast(500)}")
+            return SubtitleBurnPolicy.BurnOutcome.FFMPEG_FAILED
+        }
+        return SubtitleBurnPolicy.BurnOutcome.FFMPEG_FAILED
+    }
+
+    private fun runFfmpegProcess(
+        ffmpeg: File,
+        args: List<String>,
+        taskId: String,
+        durationSec: Double,
+        progressCallback: ((Float, Long, String) -> Unit)?,
+    ): Pair<Int, String> {
+        val process = try {
+            ProcessBuilder(listOf(ffmpeg.absolutePath) + args)
+                .redirectErrorStream(true)
+                .start()
+        } catch (e: Exception) {
+            Log.w(TAG, "启动 ffmpeg 失败", e)
+            return -1 to (e.message ?: "ffmpeg start failed")
+        }
+        burnProcesses[taskId] = process
+        val tail = StringBuilder()
+        try {
+            process.inputStream.bufferedReader().forEachLine { line ->
+                tail.append(line).append('\n')
+                if (tail.length > 8192) tail.delete(0, tail.length - 8192)
+                if (durationSec > 0 && progressCallback != null) {
+                    parseFfmpegTimeSec(line)?.let { doneSec ->
+                        val percent = (doneSec / durationSec * 100.0)
+                            .coerceIn(0.0, 100.0).toFloat()
+                        progressCallback(
+                            percent,
+                            0L,
+                            context.getString(R.string.tidedl_burn_progress),
+                        )
+                    }
+                }
+            }
+            return process.waitFor() to tail.toString()
+        } catch (e: Exception) {
+            Log.w(TAG, "ffmpeg 烧录进程异常", e)
+            return -1 to (tail.toString() + (e.message ?: ""))
+        } finally {
+            burnProcesses.remove(taskId, process)
+        }
+    }
+
+    /** 解析 ffmpeg 进度行 time=HH:MM:SS.ss。 */
+    private fun parseFfmpegTimeSec(line: String): Double? {
+        val match = Regex("time=(\d+):(\d+):(\d+(?:\.\d+)?)").find(line) ?: return null
+        val (h, m, s) = match.destructured
+        return h.toDouble() * 3600 + m.toDouble() * 60 + s.toDouble()
     }
 
     private fun onFinishDownloading(

@@ -161,6 +161,7 @@ import com.tidedl.app.util.DownloadUtil
 import com.tidedl.app.util.FORMAT_SELECTION
 import com.tidedl.app.util.PreferenceStrings
 import com.tidedl.app.util.PreferenceUtil
+import com.tidedl.app.util.BURN_SUBTITLE
 import com.tidedl.app.util.QUICK_DOWNLOAD
 import com.tidedl.app.util.PreferenceUtil.getBoolean
 import com.tidedl.app.util.PreferenceUtil.updateBoolean
@@ -960,6 +961,11 @@ private fun ConfigurePage(
     var scheduleChoice by remember(config, url) { mutableStateOf(0) }
     var clipInput by remember(config, url) { mutableStateOf("") }
     var clipPrecise by remember(config, url) { mutableStateOf(false) }
+    // 第十一轮字幕烧录（默认关；字幕设置里可改默认预选）：仅视频类型，
+    // 开启后下载所选语言字幕并重编码烧进画面，界面明示代价。
+    var burnSubtitle by remember(config, url) {
+        mutableStateOf(BURN_SUBTITLE.getBoolean())
+    }
     val clipSections = remember(clipInput) { ClipPolicy.parseSections(clipInput) }
     val clipValid = clipSections != null
     var showTemplateSelectionDialog by remember { mutableStateOf(false) }
@@ -1099,6 +1105,28 @@ private fun ConfigurePage(
                         }
                     }
                 }
+                if (selectedType == Video) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.tidedl_burn_subtitle),
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            Text(
+                                text = stringResource(R.string.tidedl_burn_subtitle_desc),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Checkbox(
+                            checked = burnSubtitle,
+                            onCheckedChange = { burnSubtitle = it },
+                        )
+                    }
+                }
             }
             Column(modifier = Modifier.animateContentSize()) {
                 if (selectedType != Command) {
@@ -1224,6 +1252,7 @@ private fun ConfigurePage(
                                     com.tidedl.app.util.VideoClip(it.startSec, it.endSec)
                                 },
                                 clipPrecise = clipPrecise,
+                                burnSubtitle = burnSubtitle && selectedType == Video,
                             ),
                             imageOnly = selectedType == Image,
                         )
@@ -1240,6 +1269,7 @@ private fun ConfigurePage(
                                     com.tidedl.app.util.VideoClip(it.startSec, it.endSec)
                                 },
                                 clipPrecise = clipPrecise,
+                                burnSubtitle = burnSubtitle && selectedType == Video,
                             ),
                             imageOnly = selectedType == Image,
                         )

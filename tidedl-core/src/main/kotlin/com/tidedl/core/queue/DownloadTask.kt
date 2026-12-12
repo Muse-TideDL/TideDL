@@ -120,6 +120,12 @@ data class DownloadTask(
     val scheduledAtMillis: Long? = null,
     val clipSections: String? = null,
     val clipPrecise: Boolean? = null,
+    /**
+     * 第十一轮字幕烧录（DB v4 新增列，可空）：true = 下载后把所选
+     * 语言字幕烧进画面（硬字幕，重编码）。暂停/重启重建时恢复，
+     * 口径同 clipPrecise；null/false = 不烧录，行为不变。
+     */
+    val burnSubtitle: Boolean? = null,
     val createdAtMillis: Long = System.currentTimeMillis(),
     val updatedAtMillis: Long = System.currentTimeMillis(),
 ) {

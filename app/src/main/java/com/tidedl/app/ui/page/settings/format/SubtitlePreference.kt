@@ -38,6 +38,7 @@ import com.tidedl.app.ui.component.PreferenceItem
 import com.tidedl.app.ui.component.PreferenceSwitch
 import com.tidedl.app.ui.component.PreferenceSwitchWithContainer
 import com.tidedl.app.util.AUTO_SUBTITLE
+import com.tidedl.app.util.BURN_SUBTITLE
 import com.tidedl.app.util.AUTO_TRANSLATED_SUBTITLES
 import com.tidedl.app.util.EMBED_SUBTITLE
 import com.tidedl.app.util.EXTRACT_AUDIO
@@ -62,6 +63,7 @@ fun SubtitlePreference(onNavigateBack: () -> Unit) {
     //    var keepSubtitleFile by KEEP_SUBTITLE_FILES.booleanState
     var embedSubtitle by EMBED_SUBTITLE.booleanState
     var autoSubtitle by AUTO_SUBTITLE.booleanState
+    var burnSubtitle by BURN_SUBTITLE.booleanState
     var autoTranslatedSubtitle by AUTO_TRANSLATED_SUBTITLES.booleanState
 
     var showLanguageDialog by remember { mutableStateOf(false) }
@@ -200,6 +202,22 @@ fun SubtitlePreference(onNavigateBack: () -> Unit) {
                             icon = Icons.Outlined.Save,
                         )
                     }
+                }
+
+                item {
+                    // 第十一轮字幕烧录：这里只设配置页开关的默认预选，
+                    // 每任务可在下载前单独开关；烧录需重编码（慢、耗电）。
+                    PreferenceSwitch(
+                        title = stringResource(id = R.string.tidedl_burn_subtitle),
+                        description = stringResource(id = R.string.tidedl_burn_subtitle_desc),
+                        isChecked = burnSubtitle,
+                        enabled = !downloadAudio,
+                        onClick = {
+                            burnSubtitle = !burnSubtitle
+                            BURN_SUBTITLE.updateBoolean(burnSubtitle)
+                        },
+                        icon = Icons.Outlined.Subtitles,
+                    )
                 }
 
                 item { if (hint.isNotEmpty()) PreferenceInfo(text = hint) }

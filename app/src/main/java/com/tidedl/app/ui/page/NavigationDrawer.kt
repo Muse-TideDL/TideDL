@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.RssFeed
 import androidx.compose.material.icons.outlined.Subscriptions
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.Waves
@@ -236,6 +237,14 @@ fun NavigationDrawerSheetContent(
                     navigate(Route.DOWNLOADS)
                 },
                 selected = currentRoute == Route.DOWNLOADS,
+            )
+            NavigationDrawerItem(
+                label = { Text(stringResource(R.string.tidedl_subscriptions)) },
+                icon = { Icon(Icons.Outlined.RssFeed, null) },
+                onClick = {
+                    navigate(Route.SUBSCRIPTIONS)
+                },
+                selected = currentRoute == Route.SUBSCRIPTIONS,
             )
             NavigationDrawerItem(
                 label = { Text(stringResource(R.string.custom_command)) },

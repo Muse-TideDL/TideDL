@@ -218,6 +218,9 @@ class TideDlSchedulerAdapter(
                     },
                 clipPrecise = stored.clipPrecise
                     ?: prefs.clipPrecise.takeIf { prefs.videoClips.isNotEmpty() },
+                // 第十一轮字幕烧录同样落任务字段，暂停/重启后仍生效。
+                burnSubtitle = stored.burnSubtitle
+                    ?: prefs.burnSubtitle.takeIf { it },
             )
             val withStem = if (merged != stored) {
                 merged.also { taskStore.upsert(it) }
@@ -235,10 +238,23 @@ class TideDlSchedulerAdapter(
         }
     }
 
+    /**
+     * 图片任务入队（无请求列表版，第十一轮订阅图片模式）：泵执行时
+     * 按任务重建请求列表（probe 抽图），与进程重启恢复同一路径。
+     */
+    suspend fun enqueueImageTaskForRebuild(
+        task: DownloadTask,
+    ): Result<DownloadTask> = enqueueImageTaskInternal(task, null)
+
     /** 图片子任务入队：去重 → Room upsert → 登记请求列表 → 泵。 */
     suspend fun enqueueImageTask(
         task: DownloadTask,
         requests: List<ImageDownloadRequest>,
+    ): Result<DownloadTask> = enqueueImageTaskInternal(task, requests)
+
+    private suspend fun enqueueImageTaskInternal(
+        task: DownloadTask,
+        requests: List<ImageDownloadRequest>?,
     ): Result<DownloadTask> = onIo {
         resultOrFailure {
             if (task.engine != EngineId.NATIVE_IMAGE) {
@@ -257,7 +273,9 @@ class TideDlSchedulerAdapter(
                 return@resultOrFailure Result.failure(enqueueResult.exceptionOrNull()!!)
             }
             val stored = enqueueResult.getOrNull()!!
-            pendingImageRequests[stored.id] = requests
+            if (requests != null) {
+                pendingImageRequests[stored.id] = requests
+            }
             if (!SchedulePolicy.isDue(stored.scheduledAtMillis, System.currentTimeMillis())) {
                 ScheduledDownloadWorker.schedule(context, stored.id, stored.scheduledAtMillis)
             }
@@ -548,6 +566,7 @@ class TideDlSchedulerAdapter(
                 com.tidedl.app.util.VideoClip(it.startSec, it.endSec)
             },
             clipPrecise = task.clipPrecise ?: false,
+            burnSubtitle = task.burnSubtitle ?: false,
             scheduledAtMillis = 0L,
         )
         val type = when (task.type) {
@@ -992,6 +1011,7 @@ class TideDlSchedulerAdapter(
         scheduledAtMillis: Long? = null,
         clipSections: String? = null,
         clipPrecise: Boolean? = null,
+        burnSubtitle: Boolean? = null,
     ): DownloadTask {
         val kind = when {
             route.kind == MediaKind.PLAYLIST -> MediaKind.PLAYLIST
@@ -1015,6 +1035,7 @@ class TideDlSchedulerAdapter(
             scheduledAtMillis = scheduledAtMillis?.takeIf { it > 0L },
             clipSections = clipSections?.ifBlank { null },
             clipPrecise = clipPrecise,
+            burnSubtitle = burnSubtitle,
         )
     }
 

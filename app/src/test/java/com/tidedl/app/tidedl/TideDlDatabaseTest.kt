@@ -7,6 +7,8 @@ import com.tidedl.app.tidedl.db.DownloadTaskEntity
 import com.tidedl.app.tidedl.db.LegacyIdMapEntity
 import com.tidedl.app.tidedl.db.RoomTaskIdMap
 import com.tidedl.app.tidedl.db.RoomTaskStore
+import com.tidedl.app.tidedl.db.SubscriptionEntity
+import com.tidedl.app.tidedl.db.TIDEDL_MIGRATION_3_4
 import com.tidedl.app.tidedl.db.TideDlDatabase
 import com.tidedl.app.tidedl.db.toDownloadTask
 import com.tidedl.app.tidedl.db.toEntity
@@ -234,6 +236,100 @@ class TideDlDatabaseTest {
         val original = task()
         val entity = original.toEntity()
         assertEquals(original, entity.toDownloadTask())
+    }
+
+    // ---- 第十一轮 DB v4：烧录列 + 订阅表 ----
+
+    @Test
+    fun burnSubtitleRoundTrip() {
+        val original = task().copy(burnSubtitle = true, clipPrecise = true)
+        store.upsert(original)
+        assertEquals(true, store.getById(original.id)?.burnSubtitle)
+        val plain = task(id = "task_2", normalizedUrl = "https://www.youtube.com/watch?v=def")
+        store.upsert(plain)
+        assertNull(store.getById(plain.id)?.burnSubtitle)
+    }
+
+    @Test
+    fun subscriptionDaoCrudAndUniqueUrl() {
+        val dao = db.subscriptionDao()
+        val sub = SubscriptionEntity(
+            id = "sub_1",
+            sourceUrl = "https://www.youtube.com/@chan",
+            normalizedUrl = "https://www.youtube.com/@chan",
+            title = null,
+            mode = "VIDEO",
+            intervalMinutes = 360,
+            enabled = true,
+            wifiOnly = false,
+            firstRunLatest = 0,
+            firstRunDone = false,
+            seenKeys = "",
+            lastCheckAtMillis = 0L,
+            lastResult = null,
+            consecutiveFailures = 0,
+            createdAtMillis = 1L,
+            updatedAtMillis = 1L,
+        )
+        dao.upsert(sub)
+        assertEquals(sub, dao.getById("sub_1"))
+        assertEquals(sub, dao.getByNormalizedUrl(sub.normalizedUrl))
+        dao.upsert(sub.copy(firstRunDone = true, seenKeys = "youtube:a"))
+        assertEquals(true, dao.getById("sub_1")?.firstRunDone)
+        assertEquals(1, dao.getAll().size)
+        assertEquals(1, dao.deleteById("sub_1"))
+        assertNull(dao.getById("sub_1"))
+    }
+
+    @Test
+    fun migration3To4KeepsTasksAndAddsSubscriptionTable() {
+        // 独立内存 SQLite 模拟 v3 形态（download_tasks 无 burnSubtitle
+        // 列、无 subscriptions 表），跑迁移后旧行保留、新列可空、
+        // 订阅表可写（真机旧库升级仍待覆盖安装实测）。
+        val factory = androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory()
+        val helper = factory.create(
+            androidx.sqlite.db.SupportSQLiteOpenHelper.Configuration.builder(
+                ApplicationProvider.getApplicationContext(),
+            ).name(null).callback(
+                object : androidx.sqlite.db.SupportSQLiteOpenHelper.Callback(3) {
+                    override fun onCreate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                        db.execSQL(
+                            "CREATE TABLE download_tasks (id TEXT PRIMARY KEY, " +
+                                "scheduledAtMillis INTEGER, clipSections TEXT, " +
+                                "clipPrecise INTEGER)",
+                        )
+                        db.execSQL(
+                            "INSERT INTO download_tasks VALUES ('task_old', NULL, NULL, NULL)",
+                        )
+                    }
+
+                    override fun onUpgrade(
+                        db: androidx.sqlite.db.SupportSQLiteDatabase,
+                        oldVersion: Int,
+                        newVersion: Int,
+                    ) = Unit
+                },
+            ).build(),
+        )
+        val sqlite = helper.writableDatabase
+        TIDEDL_MIGRATION_3_4.migrate(sqlite)
+        sqlite.query("SELECT id, burnSubtitle FROM download_tasks").use { cursor ->
+            assertTrue(cursor.moveToFirst())
+            assertEquals("task_old", cursor.getString(0))
+            assertTrue(cursor.isNull(1))
+        }
+        sqlite.execSQL(
+            "INSERT INTO subscriptions (id, sourceUrl, normalizedUrl, mode, " +
+                "intervalMinutes, enabled, wifiOnly, firstRunLatest, firstRunDone, " +
+                "seenKeys, lastCheckAtMillis, consecutiveFailures, createdAtMillis, " +
+                "updatedAtMillis) VALUES ('sub_1', 'https://x.com/a', " +
+                "'https://x.com/a', 'VIDEO', 360, 1, 0, 0, 0, '', 0, 0, 1, 1)",
+        )
+        sqlite.query("SELECT COUNT(*) FROM subscriptions").use { cursor ->
+            assertTrue(cursor.moveToFirst())
+            assertEquals(1, cursor.getInt(0))
+        }
+        helper.close()
     }
 
     @Test

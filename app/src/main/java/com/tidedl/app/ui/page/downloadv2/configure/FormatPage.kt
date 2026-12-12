@@ -139,6 +139,7 @@ private data class FormatConfig(
     val selectedAutoCaptions: List<String>,
     val scheduledAtMillis: Long = 0L,
     val clipPrecise: Boolean = false,
+    val burnSubtitle: Boolean = false,
 )
 
 @Composable
@@ -199,6 +200,7 @@ fun FormatPage(
                 selectedAutoCaptions = selectedAutoCaptions,
                 scheduledAtMillis = scheduledAtMillis,
                 clipPrecise = clipPrecise,
+                burnSubtitle = burnSubtitle,
             )
             // TideDL 参数对照自动化（格式页路径）：与预设路径一致，入队前生成
             // yt-dlp 参数并做不变量校验、记日志；只对照、不执行、不阻塞入队。
@@ -463,6 +465,10 @@ private fun FormatPageImpl(
     // 第十轮：精确裁剪开关 + 定时 chips（默认立即/快速裁剪）。
     var clipPrecise by remember { mutableStateOf(false) }
     var scheduleChoice by remember { mutableStateOf(0) }
+    // 第十一轮字幕烧录（默认关，字幕设置可改默认预选；仅视频）。
+    var burnSubtitle by remember {
+        mutableStateOf(com.tidedl.app.util.BURN_SUBTITLE.getBoolean())
+    }
     var videoTitle by remember { mutableStateOf("") }
 
     val suggestedSubtitleMap: Map<String, List<SubtitleFormat>> =
@@ -545,6 +551,7 @@ private fun FormatPageImpl(
                                     else -> 0L
                                 },
                                 clipPrecise = clipPrecise && isClippingVideo,
+                                burnSubtitle = burnSubtitle && !audioOnly,
                             )
                         )
                     },
@@ -665,6 +672,30 @@ private fun FormatPageImpl(
                                     label = stringResource(labelRes),
                                 )
                             }
+                        }
+                    }
+
+                    if (!audioOnly) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth()
+                                .padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(R.string.tidedl_burn_subtitle),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                                Text(
+                                    text = stringResource(R.string.tidedl_burn_subtitle_desc),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            androidx.compose.material3.Checkbox(
+                                checked = burnSubtitle,
+                                onCheckedChange = { burnSubtitle = it },
+                            )
                         }
                     }
 

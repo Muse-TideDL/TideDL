@@ -72,6 +72,10 @@ const val AUTO_SUBTITLE = "auto_subtitle"
 const val CONVERT_SUBTITLE = "convert_subtitle"
 const val AUTO_TRANSLATED_SUBTITLES = "translated_subs"
 
+// 第十一轮字幕烧录默认预选（只决定配置页开关初始状态，默认关；
+// 每任务开关在配置页/格式页，见 DownloadPreferences.burnSubtitle）。
+const val BURN_SUBTITLE = "burn_subtitle"
+
 const val TEMPLATE_ID = "template_id"
 const val MAX_FILE_SIZE = "max_file_size"
 const val SPONSORBLOCK = "sponsorblock"

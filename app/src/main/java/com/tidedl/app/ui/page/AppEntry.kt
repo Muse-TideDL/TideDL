@@ -65,6 +65,7 @@ import com.tidedl.app.ui.page.settings.network.NetworkPreferences
 import com.tidedl.app.ui.page.settings.network.WebViewPage
 import com.tidedl.app.ui.page.settings.backup.BackupPage
 import com.tidedl.app.ui.page.settings.troubleshooting.TroubleShootingPage
+import com.tidedl.app.ui.page.subscription.SubscriptionPage
 import com.tidedl.app.ui.page.videolist.VideoListPage
 import kotlinx.coroutines.launch
 import org.koin.androidx.compose.koinViewModel
@@ -159,6 +160,9 @@ fun AppEntry(dialogViewModel: DownloadDialogViewModel) {
                     )
                 }
                 animatedComposable(Route.DOWNLOADS) { VideoListPage { onNavigateBack() } }
+                animatedComposable(Route.SUBSCRIPTIONS) {
+                    SubscriptionPage { onNavigateBack() }
+                }
                 animatedComposableVariant(Route.TASK_LIST) {
                     TaskListPage(
                         onNavigateBack = onNavigateBack,

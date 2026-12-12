@@ -26,6 +26,7 @@ import com.tidedl.app.tidedl.SharedPrefsRestoreModeStore
 import com.tidedl.app.tidedl.TideDlBridge
 import com.tidedl.app.tidedl.TideDlCookieFiles
 import com.tidedl.app.tidedl.TideDlImageExecutor
+import com.tidedl.app.tidedl.SubscriptionManager
 import com.tidedl.app.tidedl.TideDlSchedulerAdapter
 import com.tidedl.app.tidedl.TideDlStage1
 import com.tidedl.app.tidedl.TideDlStage1Startup
@@ -129,10 +130,12 @@ class App : Application() {
                         ).addMigrations(
                             com.tidedl.app.tidedl.db.TIDEDL_MIGRATION_1_2,
                             com.tidedl.app.tidedl.db.TIDEDL_MIGRATION_2_3,
+                            com.tidedl.app.tidedl.db.TIDEDL_MIGRATION_3_4,
                         ).build()
                     }
                     single { get<TideDlDatabase>().taskDao() }
                     single { get<TideDlDatabase>().legacyIdDao() }
+                    single { get<TideDlDatabase>().subscriptionDao() }
                     single<TaskStore> { RoomTaskStore(get()) }
                     single<TaskIdMap> { RoomTaskIdMap(get()) }
                     single<RestoreModeStore> {
@@ -150,6 +153,15 @@ class App : Application() {
                             downloader = get(),
                             gate = get(),
                             imageRunner = get(),
+                        )
+                    }
+                    // 第十一轮订阅源监控：管理器 + WorkManager 周期检查。
+                    single {
+                        SubscriptionManager(
+                            context = androidContext(),
+                            dao = get(),
+                            adapter = get(),
+                            bridge = get(),
                         )
                     }
                     viewModel { DownloadDialogViewModel(downloader = get(), tideDlBridge = get(), schedulerAdapter = get()) }
@@ -175,6 +187,13 @@ class App : Application() {
                 val koin = GlobalContext.get()
                 val adapter = koin.get<TideDlSchedulerAdapter>()
                 adapter.start()
+                // 第十一轮：订阅列表刷新 + 周期检查补排（失败不拖垮启动）。
+                runCatching { koin.get<SubscriptionManager>().start() }
+                    .onFailure {
+                        android.util.Log.w(
+                            TideDlStage1.TAG, "订阅管理器启动失败（不影响下载）", it,
+                        )
+                    }
                 TideDlStage1Startup.run(
                     context = this@App,
                     store = koin.get(),
