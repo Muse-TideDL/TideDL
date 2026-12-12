@@ -87,13 +87,19 @@ class ScheduledDownloadWorker(
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
                 .addTag("tidedl-scheduled")
                 .build()
-            WorkManager.getInstance(context).enqueueUniqueWork(
-                uniqueName(taskId), ExistingWorkPolicy.REPLACE, request,
-            )
+            // WorkManager 未初始化（单测/异常环境）时不拖垮入队：
+            // 任务仍在 Room，重启恢复会补排唤醒。
+            runCatching {
+                WorkManager.getInstance(context).enqueueUniqueWork(
+                    uniqueName(taskId), ExistingWorkPolicy.REPLACE, request,
+                )
+            }.onFailure { Log.w(TAG, "排定时唤醒失败，靠重启补排：$taskId", it) }
         }
 
         fun cancel(context: Context, taskId: String) {
-            WorkManager.getInstance(context).cancelUniqueWork(uniqueName(taskId))
+            runCatching {
+                WorkManager.getInstance(context).cancelUniqueWork(uniqueName(taskId))
+            }.onFailure { Log.w(TAG, "取消定时唤醒失败（忽略）：$taskId", it) }
         }
     }
 }
