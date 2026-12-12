@@ -23,6 +23,7 @@ import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Link
+import androidx.compose.material.icons.outlined.PauseCircle
 import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material.icons.outlined.VideoFile
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -133,6 +134,18 @@ private fun DeleteButton(modifier: Modifier = Modifier, onClick: () -> Unit) {
         imageVector = Icons.Outlined.Delete,
         outlineColor = MaterialTheme.colorScheme.outlineVariant,
         text = stringResource(R.string.delete),
+        onClick = onClick,
+    )
+}
+
+@Composable
+private fun PauseButton(modifier: Modifier = Modifier, onClick: () -> Unit) {
+    ActionSheetPrimaryButton(
+        modifier = modifier,
+        containerColor = LocalFixedColorRoles.current.tertiaryFixed,
+        contentColor = LocalFixedColorRoles.current.onTertiaryFixedVariant,
+        imageVector = Icons.Outlined.PauseCircle,
+        text = stringResource(R.string.tidedl_pause),
         onClick = onClick,
     )
 }
@@ -318,6 +331,12 @@ fun LazyListScope.ActionButtons(
         ReadyWithInfo,
         Idle,
         is Running -> {
+            item(key = "PauseButton") {
+                PauseButton(modifier = Modifier.animateItem()) {
+                    onActionPost(task, UiAction.Pause)
+                    onDismissRequest()
+                }
+            }
             item(key = "CancelButton") {
                 CancelButton(modifier = Modifier.animateItem()) {
                     onActionPost(task, UiAction.Cancel)

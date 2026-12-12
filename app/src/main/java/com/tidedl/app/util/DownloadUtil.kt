@@ -31,6 +31,7 @@ import com.tidedl.app.util.PreferenceUtil.getInt
 import com.tidedl.app.util.PreferenceUtil.getString
 import com.tidedl.app.util.PreferenceUtil.updateBoolean
 import com.tidedl.core.naming.FilenameBudget
+import com.tidedl.core.naming.RenamePolicy
 import com.tidedl.core.probe.ProbeCache
 import com.tidedl.core.router.LinkRouter
 import com.yausername.youtubedl_android.YoutubeDL
@@ -797,6 +798,10 @@ object DownloadUtil {
                 request
                     .apply {
                         addOption("--no-mtime")
+                        // 第九轮暂停/继续：显式 --continue，暂停杀进程后
+                        // .part 保留，继续时 yt-dlp 断点续传（默认虽开，
+                        // 写死防上游/配置改动；分片与合并阶段边界见报告）。
+                        addOption("--continue")
                         //                addOption("-v")
                         if (cookies) {
                             enableCookies(cookieLease, userAgentString)
@@ -886,7 +891,12 @@ object DownloadUtil {
                             )
                         }
                         if (newTitle.isNotEmpty()) {
-                            addCommands(listOf("--replace-in-metadata", "title", ".+", newTitle))
+                            // 改名执行层再清理一次（防旧偏好/直传带 / 等
+                            // 路径分隔符把文件写进子目录）；口径见 RenamePolicy。
+                            val stem = RenamePolicy.evaluate(newTitle).effective
+                            if (stem.isNotEmpty()) {
+                                addCommands(listOf("--replace-in-metadata", "title", ".+", stem))
+                            }
                         }
                         if (Build.VERSION.SDK_INT > 23 && !sdcard)
                             addOption("-P", "temp:" + getExternalTempDir())

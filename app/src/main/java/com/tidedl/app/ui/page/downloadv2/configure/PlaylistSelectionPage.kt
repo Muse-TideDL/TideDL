@@ -3,6 +3,7 @@ package com.tidedl.app.ui.page.downloadv2.configure
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -12,13 +13,16 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.material.ModalBottomSheetValue
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.PlaylistAdd
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Switch
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -80,6 +84,10 @@ import com.tidedl.app.util.USE_CUSTOM_AUDIO_PRESET
 import com.tidedl.app.util.VIDEO_FORMAT
 import com.tidedl.app.util.VIDEO_QUALITY
 import com.tidedl.app.util.makeToast
+import com.tidedl.core.playlist.PlaylistBatchPolicy
+import com.tidedl.core.playlist.PlaylistBatchPolicy.BatchOptions
+import com.tidedl.core.playlist.PlaylistBatchPolicy.EntryInfo
+import com.tidedl.core.playlist.PlaylistBatchPolicy.SortField
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -100,6 +108,8 @@ fun PlaylistSelectionPage(
     var showAudioPresetDialog by remember { mutableStateOf(false) }
 
     var taskList by remember { mutableStateOf(emptyList<TaskFactory.TaskWithState>()) }
+    // 第九轮批量选项（只影响本次入队选中项，不写全局偏好）。
+    var batchOptions by remember { mutableStateOf(BatchOptions()) }
 
     val sheetState =
         androidx.compose.material.rememberModalBottomSheetState(
@@ -121,8 +131,9 @@ fun PlaylistSelectionPage(
     val configureSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     TideDLModalBottomSheetM2Variant(sheetState = sheetState, sheetGesturesEnabled = false) {
-        PlaylistSelectionPageImpl(result = state.result, onDismissRequest = onBack) {
-            taskList = it
+        PlaylistSelectionPageImpl(result = state.result, onDismissRequest = onBack) { list, batch ->
+            taskList = list
+            batchOptions = batch
             showConfigurationSheet = true
         }
     }
@@ -142,7 +153,7 @@ fun PlaylistSelectionPage(
         ) {
             ConfigurePagePlaylistVariant(
                 modifier = Modifier,
-                initialDownloadType = Video,
+                initialDownloadType = if (batchOptions.extractAudio == true) Audio else Video,
                 preferences = preferences,
                 onPreferencesUpdate = { preferences = it },
                 onPresetEdit = { type ->
@@ -156,7 +167,27 @@ fun PlaylistSelectionPage(
                 },
                 onDismissRequest = onDismissConfigurationSheet,
                 onDownload = {
-                    val preferences = preferences.copy(extractAudio = it == Audio)
+                    // 第九轮批量应用：类型/高度/码率/子目录/序号只写
+                    // 每任务偏好副本与任务字段，不写全局设置。
+                    val batchTemplate = PlaylistBatchPolicy.outputTemplateFor(
+                        preferences.outputTemplate,
+                        batchOptions.copy(playlistSubdir = false),
+                    )
+                    val preferences = preferences.copy(
+                        extractAudio = it == Audio,
+                        videoResolution = batchOptions.videoResolutionCode
+                            ?: preferences.videoResolution,
+                        audioQuality = batchOptions.audioQualityCode
+                            ?: preferences.audioQuality,
+                        useCustomAudioPreset = if (batchOptions.audioQualityCode != null) {
+                            true
+                        } else {
+                            preferences.useCustomAudioPreset
+                        },
+                        subdirectoryPlaylistTitle = batchOptions.playlistSubdir ||
+                            preferences.subdirectoryPlaylistTitle,
+                        outputTemplate = batchTemplate,
+                    )
                     val updatedList =
                         taskList.map { it.copy(task = it.task.copy(preferences = preferences)) }
                     // 阶段 1：经调度器入队（Room 为事实来源，播放列表索引进 Room
@@ -185,6 +216,14 @@ fun PlaylistSelectionPage(
                                     selectedFormatId = sealTask.preferences.formatIdString.ifBlank { null },
                                     title = withState.state.viewState.title.ifBlank { null },
                                     hasInfo = withState.state.videoInfo != null,
+                                    outputTemplateOverride = batchTemplate.takeIf {
+                                        batchOptions.indexPrefix
+                                    },
+                                    videoResolutionCode = batchOptions.videoResolutionCode,
+                                    audioQualityCode = batchOptions.audioQualityCode,
+                                    extractAudioOverride = sealTask.preferences.extractAudio,
+                                    playlistSubdirOverride = batchOptions.playlistSubdir
+                                        .takeIf { it },
                                 )
                                 var enqueued = false
                                 adapter.enqueuePair(task, withState).onSuccess {
@@ -280,7 +319,7 @@ fun PlaylistSelectionPage(
 fun PlaylistSelectionPageImpl(
     result: PlaylistResult,
     onDismissRequest: () -> Unit = {},
-    onConfirmSelection: (List<TaskFactory.TaskWithState>) -> Unit,
+    onConfirmSelection: (List<TaskFactory.TaskWithState>, BatchOptions) -> Unit,
 ) {
     val view = LocalView.current
 
@@ -303,6 +342,27 @@ fun PlaylistSelectionPageImpl(
     val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
     var showDialog by remember { mutableStateOf(false) }
     val playlistCount = result.entries?.size ?: 0
+    // 第九轮排序与批量选项：排序只改展示顺序，选中仍按原始序号；
+    // 日期排序仅当 entries 实际带日期时展示。
+    var sortField by remember { mutableStateOf(SortField.ORIGINAL) }
+    var sortAscending by remember { mutableStateOf(true) }
+    var batchOptions by remember { mutableStateOf(BatchOptions()) }
+    val entryInfos = remember(result) {
+        (result.entries ?: emptyList()).mapIndexed { i, entry ->
+            EntryInfo(
+                index = i + 1,
+                title = entry.title,
+                author = entry.channel ?: entry.uploader
+                    ?: result.channel ?: result.uploader,
+                durationSec = entry.duration?.takeIf { it > 0 },
+                dateEpochSec = entry.timestamp ?: entry.releaseTimestamp
+                    ?: entry.uploadDate?.let { parseUploadDate(it) },
+            )
+        }
+    }
+    val sortedInfos = remember(entryInfos, sortField, sortAscending) {
+        PlaylistBatchPolicy.sorted(entryInfos, sortField, sortAscending)
+    }
 
     Scaffold(
         modifier = Modifier.fillMaxSize().nestedScroll(scrollBehavior.nestedScrollConnection),
@@ -336,7 +396,8 @@ fun PlaylistSelectionPageImpl(
                                     indexList = selectedItems,
                                     playlistResult = result,
                                     preferences = DownloadUtil.DownloadPreferences.EMPTY,
-                                )
+                                ),
+                                batchOptions,
                             )
                         },
                         enabled = selectedItems.isNotEmpty(),
@@ -411,9 +472,22 @@ fun PlaylistSelectionPageImpl(
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
+                item {
+                    PlaylistSortAndBatchBar(
+                        sortField = sortField,
+                        sortAscending = sortAscending,
+                        hasDate = PlaylistBatchPolicy.hasAnyDate(entryInfos),
+                        batchOptions = batchOptions,
+                        onSortField = { sortField = it },
+                        onSortAscending = { sortAscending = it },
+                        onBatchOptions = { batchOptions = it },
+                    )
+                }
 
-                itemsIndexed(items = result.entries ?: emptyList()) { indexFromZero, entry ->
-                    val index = indexFromZero + 1
+                items(items = sortedInfos, key = { it.index }) { info ->
+                    val index = info.index
+                    val entry = result.entries?.getOrNull(index - 1)
+                        ?: return@items
                     TooltipBox(
                         state = rememberTooltipState(),
                         positionProvider = TooltipDefaults.rememberTooltipPositionProvider(),
@@ -448,5 +522,185 @@ fun PlaylistSelectionPageImpl(
                 selectedItems.addAll(it)
             },
         )
+    }
+}
+
+/** upload_date（yyyyMMdd）→ epoch 秒；解析失败返回 null（不假装有日期）。 */
+private fun parseUploadDate(value: String): Long? = runCatching {
+    val format = java.text.SimpleDateFormat("yyyyMMdd", java.util.Locale.US)
+    format.timeZone = java.util.TimeZone.getTimeZone("UTC")
+    format.parse(value)?.time?.div(1000)
+}.getOrNull()
+
+/**
+ * 第九轮播放列表排序 + 批量选项栏：排序（原顺序/标题/时长/作者，
+ * 有日期才显示日期）与批量设置（类型/高度偏好/音频码率/子目录/
+ * 序号前缀）。批量只影响本次入队选中项，不写全局偏好。
+ */
+@Composable
+private fun PlaylistSortAndBatchBar(
+    sortField: SortField,
+    sortAscending: Boolean,
+    hasDate: Boolean,
+    batchOptions: BatchOptions,
+    onSortField: (SortField) -> Unit,
+    onSortAscending: (Boolean) -> Unit,
+    onBatchOptions: (BatchOptions) -> Unit,
+) {
+    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            val fields = listOf(
+                SortField.ORIGINAL to R.string.tidedl_sort_original,
+                SortField.TITLE to R.string.tidedl_sort_title,
+                SortField.DURATION to R.string.tidedl_sort_duration,
+                SortField.AUTHOR to R.string.tidedl_sort_author,
+            ) + if (hasDate) listOf(SortField.DATE to R.string.tidedl_sort_date)
+            else emptyList()
+            fields.forEach { (field, labelRes) ->
+                FilterChip(
+                    selected = sortField == field,
+                    onClick = { onSortField(field) },
+                    label = { Text(stringResource(labelRes)) },
+                )
+            }
+            if (sortField != SortField.ORIGINAL) {
+                FilterChip(
+                    selected = sortAscending,
+                    onClick = { onSortAscending(true) },
+                    label = { Text(stringResource(R.string.tidedl_sort_asc)) },
+                )
+                FilterChip(
+                    selected = !sortAscending,
+                    onClick = { onSortAscending(false) },
+                    label = { Text(stringResource(R.string.tidedl_sort_desc)) },
+                )
+            }
+        }
+        Text(
+            text = stringResource(R.string.tidedl_batch_edit),
+            style = MaterialTheme.typography.labelLarge,
+            modifier = Modifier.padding(top = 12.dp),
+        )
+        Text(
+            text = stringResource(R.string.tidedl_batch_note),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        // 批量下载类型
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState())
+                .padding(top = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            FilterChip(
+                selected = batchOptions.extractAudio == null,
+                onClick = { onBatchOptions(batchOptions.copy(extractAudio = null)) },
+                label = { Text(stringResource(R.string.tidedl_batch_follow)) },
+            )
+            FilterChip(
+                selected = batchOptions.extractAudio == false,
+                onClick = { onBatchOptions(batchOptions.copy(extractAudio = false)) },
+                label = { Text(stringResource(R.string.video)) },
+            )
+            FilterChip(
+                selected = batchOptions.extractAudio == true,
+                onClick = { onBatchOptions(batchOptions.copy(extractAudio = true)) },
+                label = { Text(stringResource(R.string.audio)) },
+            )
+        }
+        // 视频高度偏好（现有偏好代码：0 最佳 3=1080p 4=720p 5=480p 6=360p）
+        Text(
+            text = stringResource(R.string.tidedl_batch_height),
+            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.padding(top = 10.dp),
+        )
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState())
+                .padding(top = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            val heights: List<Pair<Int?, String>> = listOf(
+                null to stringResource(R.string.tidedl_batch_follow),
+                0 to stringResource(R.string.tidedl_batch_best),
+                3 to "1080p",
+                4 to "720p",
+                5 to "480p",
+                6 to "360p",
+            )
+            heights.forEach { (code, label) ->
+                FilterChip(
+                    selected = batchOptions.videoResolutionCode == code,
+                    onClick = {
+                        onBatchOptions(batchOptions.copy(videoResolutionCode = code))
+                    },
+                    label = { Text(label) },
+                )
+            }
+        }
+        // 音频码率偏好（现有偏好代码：0 最佳 1=192K 2=128K 3=64K）
+        Text(
+            text = stringResource(R.string.tidedl_batch_audio_quality),
+            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.padding(top = 10.dp),
+        )
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState())
+                .padding(top = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            val qualities: List<Pair<Int?, String>> = listOf(
+                null to stringResource(R.string.tidedl_batch_follow),
+                0 to stringResource(R.string.tidedl_batch_best),
+                1 to "192 Kbps",
+                2 to "128 Kbps",
+                3 to "64 Kbps",
+            )
+            qualities.forEach { (code, label) ->
+                FilterChip(
+                    selected = batchOptions.audioQualityCode == code,
+                    onClick = {
+                        onBatchOptions(batchOptions.copy(audioQualityCode = code))
+                    },
+                    label = { Text(label) },
+                )
+            }
+        }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+        ) {
+            Text(
+                text = stringResource(R.string.tidedl_batch_playlist_subdir),
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.weight(1f),
+            )
+            Switch(
+                checked = batchOptions.playlistSubdir,
+                onCheckedChange = {
+                    onBatchOptions(batchOptions.copy(playlistSubdir = it))
+                },
+            )
+        }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(
+                text = stringResource(R.string.tidedl_batch_index_prefix),
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.weight(1f),
+            )
+            Switch(
+                checked = batchOptions.indexPrefix,
+                onCheckedChange = {
+                    onBatchOptions(batchOptions.copy(indexPrefix = it))
+                },
+            )
+        }
+        HorizontalDivider(modifier = Modifier.padding(top = 8.dp))
     }
 }

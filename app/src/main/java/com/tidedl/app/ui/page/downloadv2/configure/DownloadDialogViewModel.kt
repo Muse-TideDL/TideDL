@@ -805,11 +805,12 @@ class DownloadDialogViewModel(
             route = route,
             extractAudio = preferences.extractAudio,
             selectedFormatId = preferences.formatIdString.ifBlank { null },
-            title = null,
+            title = preferences.newTitle.ifBlank { null },
             author = null,
             thumbnailUrl = null,
             postId = route.postId,
             hasInfo = false,
+            customFileStem = preferences.newTitle.ifBlank { null },
         )
         var enqueued = false
         adapter.enqueuePair(
@@ -949,11 +950,12 @@ class DownloadDialogViewModel(
                         route = route,
                         extractAudio = preferences.extractAudio,
                         selectedFormatId = preferences.formatIdString.ifBlank { null },
-                        title = selection?.info?.title,
+                        title = preferences.newTitle.ifBlank { selection?.info?.title },
                         author = selection?.info?.uploader,
                         thumbnailUrl = selection?.info?.thumbnail,
                         postId = selection?.info?.id,
                         hasInfo = selection?.info != null,
+                        customFileStem = preferences.newTitle.ifBlank { null },
                     )
                     val sealTask = Task(url = url, preferences = preferences)
                     // 第六轮：预设 probe 已拿到 VideoInfo 时直接以

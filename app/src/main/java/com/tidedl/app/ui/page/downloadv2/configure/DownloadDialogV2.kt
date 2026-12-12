@@ -76,6 +76,7 @@ import androidx.compose.material3.SheetState
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -104,6 +105,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.tidedl.core.naming.RenamePolicy
 import com.tidedl.core.engine.EngineId
 import com.tidedl.core.router.MediaKind
 import com.tidedl.core.image.ImageEntryPolicy
@@ -946,6 +948,10 @@ private fun ConfigurePage(
     }
     val canProceed = selectedType in config.typeEntries
 
+    // 第九轮下载前改名（可选）：配置页尚不知原标题，留空用原标题；
+    // 填了只影响该任务（preferences.newTitle），不改全局模板。
+    // 快速下载不强制改名，填了则同样生效。
+    var renameStem by remember(config, url) { mutableStateOf("") }
     var showTemplateSelectionDialog by remember { mutableStateOf(false) }
     var showTemplateCreatorDialog by remember { mutableStateOf(false) }
     var showTemplateEditorDialog by remember { mutableStateOf(false) }
@@ -974,6 +980,42 @@ private fun ConfigurePage(
                 selectedType = selectedType,
                 onSelect = { selectedType = it },
             )
+            if (selectedType != Command && selectedType != Playlist) {
+                val renameEval = RenamePolicy.evaluate(renameStem)
+                OutlinedTextField(
+                    modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+                    value = renameStem,
+                    onValueChange = { renameStem = it },
+                    singleLine = true,
+                    label = { Text(stringResource(R.string.tidedl_rename_stem)) },
+                    supportingText = {
+                        Column {
+                            Text(stringResource(R.string.tidedl_rename_stem_hint))
+                            if (renameStem.isNotBlank()) {
+                                Text(
+                                    stringResource(
+                                        R.string.tidedl_rename_bytes,
+                                        renameEval.cleanedBytes,
+                                        RenamePolicy.STEM_BUDGET_BYTES,
+                                    )
+                                )
+                                if (renameEval.truncated) {
+                                    Text(
+                                        stringResource(
+                                            R.string.tidedl_rename_truncated,
+                                            renameEval.effective,
+                                        )
+                                    )
+                                }
+                                if (renameEval.sanitized) {
+                                    Text(stringResource(R.string.tidedl_rename_sanitized))
+                                }
+                            }
+                            Text(stringResource(R.string.tidedl_rename_image_note))
+                        }
+                    },
+                )
+            }
             Column(modifier = Modifier.animateContentSize()) {
                 if (selectedType != Command) {
                     DrawerSheetSubtitle(
@@ -1082,11 +1124,15 @@ private fun ConfigurePage(
                         downloadType = selectedType,
                     )
                 )
+                val renameEffective = RenamePolicy.evaluate(renameStem).effective
                 if (quickSelected && selectedType != Playlist) {
                     onActionPost(
                         Action.DownloadQuick(
                             urlList = listOf(url),
-                            preferences = preferences.copy(extractAudio = selectedType == Audio),
+                            preferences = preferences.copy(
+                                extractAudio = selectedType == Audio,
+                                newTitle = renameEffective,
+                            ),
                             imageOnly = selectedType == Image,
                         )
                     )
@@ -1094,7 +1140,10 @@ private fun ConfigurePage(
                     onActionPost(
                         Action.DownloadWithPreset(
                             urlList = listOf(url),
-                            preferences = preferences.copy(extractAudio = selectedType == Audio),
+                            preferences = preferences.copy(
+                                extractAudio = selectedType == Audio,
+                                newTitle = renameEffective,
+                            ),
                             imageOnly = selectedType == Image,
                         )
                     )

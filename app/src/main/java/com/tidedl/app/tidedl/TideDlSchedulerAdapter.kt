@@ -34,6 +34,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -87,6 +90,32 @@ class TideDlSchedulerAdapter(
     /** 在途图片下载的协程（取消/暂停/删除时中断；执行本身由 runner.cancel 停）。 */
     private val activeImageJobs = ConcurrentHashMap<String, Job>()
 
+    /**
+     * 第九轮队列快照：下载页「排队/图片任务」区与卡片暂停状态的
+     * 唯一数据源（Room 事实来源的只读投影）。含 sealId 供 UI 判断
+     * 该任务是否已在 V2 列表有卡片，避免重复展示。
+     */
+    data class QueueSnapshotItem(val task: DownloadTask, val sealId: String?)
+
+    private val _queueSnapshot = MutableStateFlow<List<QueueSnapshotItem>>(emptyList())
+    val queueSnapshot: StateFlow<List<QueueSnapshotItem>> = _queueSnapshot.asStateFlow()
+    @Volatile private var lastSnapshotRefreshMillis: Long = 0L
+
+    /**
+     * 刷新队列快照（须在 IO 线程或经 onIo 调用）。
+     * 进度回调很频繁：非强制刷新 500ms 节流，状态变更类操作强制刷新。
+     */
+    fun refreshQueueSnapshot(force: Boolean = false) {
+        val now = System.currentTimeMillis()
+        if (!force && now - lastSnapshotRefreshMillis < 500L) return
+        lastSnapshotRefreshMillis = now
+        runCatching {
+            _queueSnapshot.value = taskStore.getAll()
+                .filter { it.status != TaskStatus.COMPLETED }
+                .map { QueueSnapshotItem(it, idMap.lookupSealId(it.id)) }
+        }.onFailure { Log.w(TAG, "刷新队列快照失败", it) }
+    }
+
     companion object {
         const val TAG = "TideDlSchedulerAdapter"
     }
@@ -116,13 +145,17 @@ class TideDlSchedulerAdapter(
     fun start() {
         scheduler.addListener(object : QueueListener {
             override fun onTaskChanged(task: DownloadTask) {
-                scope.launch { pump() }
+                scope.launch {
+                    refreshQueueSnapshot()
+                    pump()
+                }
             }
 
             override fun onQueueChanged(activeCount: Int, queuedCount: Int) {
                 scope.launch { pump() }
             }
         })
+        scope.launch { refreshQueueSnapshot(force = true) }
         scope.launch {
             snapshotFlow { downloader.getTaskStateMap().toMap() }
                 .collectLatest { map ->
@@ -158,9 +191,19 @@ class TideDlSchedulerAdapter(
                 return@resultOrFailure Result.failure(enqueueResult.exceptionOrNull()!!)
             }
             val stored = enqueueResult.getOrNull()!!
-            pendingSealTasks[stored.id] = sealTaskWithState
+            // 第九轮改名持久化：Seal 偏好里的 newTitle 落到任务字段，
+            // 暂停/继续/重启重建时恢复（格式页路径只传偏好不传任务字段）。
+            val stem = sealTaskWithState.task.preferences.newTitle
+                .takeIf { it.isNotBlank() }
+            val withStem = if (stem != null && stored.customFileStem == null) {
+                stored.copy(customFileStem = stem).also { taskStore.upsert(it) }
+            } else {
+                stored
+            }
+            pendingSealTasks[withStem.id] = sealTaskWithState
+            refreshQueueSnapshot(force = true)
             pump()
-            Result.success(stored)
+            Result.success(withStem)
         }
     }
 
@@ -291,7 +334,11 @@ class TideDlSchedulerAdapter(
                 }
                 val next = scheduler.takeNext() ?: break
                 val pending = pendingSealTasks.remove(next.id)
-                val sealWithState = pending ?: try {
+                // 第九轮：暂停/失败后继续优先复用 V2 里原任务对象——
+                // 其偏好含改名/批量设置，id 不变、id 映射不冲突；
+                // 重建只读全局偏好会丢覆盖且偏好哈希变化导致映射冲突。
+                val reused = if (pending == null) reuseSealTask(next) else null
+                val sealWithState = pending ?: reused ?: try {
                     buildSealTask(next)
                 } catch (e: CancellationException) {
                     throw e
@@ -335,8 +382,10 @@ class TideDlSchedulerAdapter(
     private fun runImageTask(task: DownloadTask) {
         val runner = imageRunner ?: return
         val job = scope.launch {
-            val requests = pendingImageRequests.remove(task.id)
-                ?: runner.rebuildRequests(task)
+            // 不 remove：暂停后继续要复用同一请求列表续传；
+            // 结算（成功/失败）时再清，见下方。
+            val requests = pendingImageRequests[task.id]
+                ?: runner.rebuildRequests(task)?.also { pendingImageRequests[task.id] = it }
             if (requests.isNullOrEmpty()) {
                 FailedLinkStore.record(
                     task.sourceUrl, task.normalizedUrl,
@@ -369,11 +418,16 @@ class TideDlSchedulerAdapter(
                 return@launch
             }
             // 取消/暂停时 Room 已先行改状态：按现状跳过结算，不复活终态。
+            // 暂停保留请求列表供继续续传；取消清掉。
             val current = taskStore.getById(task.id)
             if (current?.status == TaskStatus.CANCELLED || current?.status == TaskStatus.PAUSED) {
+                if (current.status == TaskStatus.CANCELLED) {
+                    pendingImageRequests.remove(task.id)
+                }
                 Log.i(TAG, "图片任务 ${task.id} 已是 ${current.status}，跳过结算")
                 return@launch
             }
+            pendingImageRequests.remove(task.id)
             when {
                 result.cancelled -> {
                     if (current?.status == TaskStatus.DOWNLOADING) {
@@ -405,18 +459,55 @@ class TideDlSchedulerAdapter(
         job.invokeOnCompletion { activeImageJobs.remove(task.id) }
     }
 
-    /** 停掉在途图片下载（执行 + 协程）；无在途时为空操作。 */
-    private fun stopImageExecution(taskId: String) {
-        pendingImageRequests.remove(taskId)
+    /**
+     * 停掉在途图片下载（执行 + 协程）；无在途时为空操作。
+     * 暂停时保留请求列表（keepRequests），继续时直接续传
+     * （.part + Range），不必重新 probe 抽图；取消/删除才清掉。
+     */
+    private fun stopImageExecution(taskId: String, keepRequests: Boolean = false) {
+        if (!keepRequests) pendingImageRequests.remove(taskId)
         imageRunner?.cancel(taskId)
         activeImageJobs[taskId]?.cancel()
     }
 
+    /**
+     * 复用 V2 中原 Seal 任务（暂停/失败后继续）：偏好原样保留
+     * （改名/批量/格式），状态按原动作恢复——下载中被暂停且已有
+     * VideoInfo 时直接 ReadyWithInfo（跳过重复解析，.part 续传），
+     * 否则 Idle 重新解析。V2 里没有（进程重启）返回 null 走重建。
+     */
+    private fun reuseSealTask(task: DownloadTask): TaskFactory.TaskWithState? {
+        val sealId = idMap.lookupSealId(task.id) ?: return null
+        val entry = downloader.getTaskStateMap().entries
+            .firstOrNull { it.key.id == sealId } ?: return null
+        val (sealTask, state) = entry
+        val action = when (val ds = state.downloadState) {
+            is Task.DownloadState.Canceled -> ds.action
+            is Task.DownloadState.Error -> ds.action
+            else -> return null // 还在跑/已完成，不复用（防重复执行）
+        }
+        val newState = if (action == Task.RestartableAction.Download && state.videoInfo != null) {
+            state.copy(downloadState = Task.DownloadState.ReadyWithInfo)
+        } else {
+            state.copy(downloadState = Task.DownloadState.Idle, videoInfo = null)
+        }
+        return TaskFactory.TaskWithState(sealTask, newState)
+    }
+
     /** 按 Room 任务重建 Seal Task（恢复/重启路径）。 */
     private fun buildSealTask(task: DownloadTask): TaskFactory.TaskWithState {
-        val preferences = DownloadPreferences.createFromPreferences().copy(
+        val global = DownloadPreferences.createFromPreferences()
+        val preferences = global.copy(
             formatIdString = task.selectedFormatId ?: "",
-            extractAudio = task.type == MediaKind.AUDIO,
+            extractAudio = task.extractAudioOverride ?: (task.type == MediaKind.AUDIO),
+            // 第九轮每任务覆盖恢复：改名/批量模板/高度/码率/子目录。
+            newTitle = task.customFileStem ?: "",
+            outputTemplate = task.outputTemplateOverride ?: global.outputTemplate,
+            videoResolution = task.videoResolutionCode ?: global.videoResolution,
+            audioQuality = task.audioQualityCode ?: global.audioQuality,
+            subdirectoryPlaylistTitle = task.playlistSubdirOverride
+                ?: global.subdirectoryPlaylistTitle,
+            downloadPlaylist = task.type == MediaKind.PLAYLIST || global.downloadPlaylist,
         )
         val type = when (task.type) {
             MediaKind.PLAYLIST -> Task.TypeInfo.Playlist(task.playlistIndex ?: 0)
@@ -446,11 +537,14 @@ class TideDlSchedulerAdapter(
         resultOrFailure {
             val result = scheduler.pause(taskId)
             if (result.isFailure) return@resultOrFailure result
-            stopImageExecution(taskId)
+            stopImageExecution(taskId, keepRequests = true)
             idMap.lookupSealId(taskId)?.let { sealId ->
                 runCatching { downloader.cancel(sealId) }
                     .onFailure { Log.w(TAG, "暂停时停 V2 失败：$taskId", it) }
             }
+            refreshQueueSnapshot(force = true)
+            // 暂停释放并发名额：泵立刻把排队任务顶上来。
+            pump()
             result
         }
     }
@@ -506,7 +600,10 @@ class TideDlSchedulerAdapter(
                 }
                 idMap.removeBySealId(sealId)
             }
-            taskStore.deleteById(taskId)
+            val deleted = taskStore.deleteById(taskId)
+            refreshQueueSnapshot(force = true)
+            pump()
+            deleted
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -536,12 +633,38 @@ class TideDlSchedulerAdapter(
         }
     }
 
-    /** 下载页恢复：先查映射走调度器恢复；查不到则 V2 restart（兜底）。 */
+    /**
+     * 下载页暂停（第九轮）：查映射走调度器暂停（Room PAUSED +
+     * 停 yt-dlp 进程/图片下载，.part 保留）；未映射任务（自定义
+     * 命令等）无暂停语义，返回 false 由 UI 提示，不假装暂停。
+     */
+    suspend fun pauseSealTask(sealTask: Task): Boolean = onIo {
+        try {
+            val taskId = idMap.lookupTaskId(sealTask.id) ?: return@onIo false
+            pauseTask(taskId).isSuccess
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "下载页暂停失败：${sealTask.id}", e)
+            false
+        }
+    }
+
+    /**
+     * 下载页恢复/重试：按 Room 状态分流——PAUSED 走 resume、
+     * FAILED 走 retry（此前 FAILED 也走 resume 必失败后回落 V2
+     * restart，Room 状态与执行脱节）；查不到映射则 V2 restart 兜底。
+     */
     suspend fun resumeSealTask(sealTask: Task) = onIo {
         try {
             val taskId = idMap.lookupTaskId(sealTask.id)
             if (taskId != null) {
-                resumeTask(taskId)
+                when (taskStore.getById(taskId)?.status) {
+                    TaskStatus.PAUSED -> resumeTask(taskId)
+                    TaskStatus.FAILED -> retryTask(taskId)
+                    else -> runCatching { downloader.restart(sealTask) }
+                        .onFailure { Log.w(TAG, "V2 restart 失败：${sealTask.id}", it) }
+                }
             } else {
                 runCatching { downloader.restart(sealTask) }
                     .onFailure { Log.w(TAG, "V2 restart 失败：${sealTask.id}", it) }
@@ -761,6 +884,7 @@ class TideDlSchedulerAdapter(
         thumbnailUrl: String?,
         postId: String?,
         hasInfo: Boolean,
+        customFileStem: String? = null,
     ): DownloadTask {
         val kind = when {
             route.kind == MediaKind.PLAYLIST -> MediaKind.PLAYLIST
@@ -780,6 +904,7 @@ class TideDlSchedulerAdapter(
             postId = postId ?: route.postId,
             selectedFormatId = selectedFormatId?.ifBlank { null },
             hasInfo = hasInfo,
+            customFileStem = customFileStem?.ifBlank { null },
         )
     }
 

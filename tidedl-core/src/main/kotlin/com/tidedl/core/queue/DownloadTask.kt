@@ -92,6 +92,23 @@ data class DownloadTask(
      * 播放列表子任务在进程被杀后无法正确恢复（只能重下整个列表或首项）。
      */
     val playlistIndex: Int? = null,
+    /**
+     * 第九轮每任务覆盖（改名/播放列表批量编辑）：只影响该任务，
+     * 不写全局偏好；暂停/继续/重启重建 Seal Task 时按此恢复，
+     * 否则重建只读全局偏好会把改名与批量设置丢掉（且偏好哈希
+     * 变化导致 seal id 变化、id 映射冲突）。null = 沿用全局偏好。
+     * - customFileStem：改名后的文件名主干（已清理/截断，见 RenamePolicy）。
+     * - outputTemplateOverride：批量模板（子目录/序号前缀）。
+     * - videoResolutionCode/audioQualityCode：现有偏好代码体系。
+     * - extractAudioOverride：播放列表批量改类型（type 仍为 PLAYLIST）。
+     * - playlistSubdirOverride：播放列表名子目录开关。
+     */
+    val customFileStem: String? = null,
+    val outputTemplateOverride: String? = null,
+    val videoResolutionCode: Int? = null,
+    val audioQualityCode: Int? = null,
+    val extractAudioOverride: Boolean? = null,
+    val playlistSubdirOverride: Boolean? = null,
     val createdAtMillis: Long = System.currentTimeMillis(),
     val updatedAtMillis: Long = System.currentTimeMillis(),
 ) {

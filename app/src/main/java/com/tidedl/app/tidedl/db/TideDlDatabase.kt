@@ -10,6 +10,8 @@ import androidx.room.Insert
 import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.room.TypeConverter
 import androidx.room.TypeConverters
 import com.tidedl.core.engine.EngineId
@@ -94,6 +96,13 @@ data class DownloadTaskEntity(
     val cookieProfileId: String?,
     val hasInfo: Boolean,
     val playlistIndex: Int?,
+    // 第九轮每任务覆盖（改名/播放列表批量），DB v2 新增列。
+    val customFileStem: String?,
+    val outputTemplateOverride: String?,
+    val videoResolutionCode: Int?,
+    val audioQualityCode: Int?,
+    val extractAudioOverride: Boolean?,
+    val playlistSubdirOverride: Boolean?,
     val createdAtMillis: Long,
     val updatedAtMillis: Long,
 )
@@ -142,6 +151,12 @@ fun DownloadTask.toEntity(): DownloadTaskEntity = DownloadTaskEntity(
     cookieProfileId = cookieProfileId,
     hasInfo = hasInfo,
     playlistIndex = playlistIndex,
+    customFileStem = customFileStem,
+    outputTemplateOverride = outputTemplateOverride,
+    videoResolutionCode = videoResolutionCode,
+    audioQualityCode = audioQualityCode,
+    extractAudioOverride = extractAudioOverride,
+    playlistSubdirOverride = playlistSubdirOverride,
     createdAtMillis = createdAtMillis,
     updatedAtMillis = updatedAtMillis,
 )
@@ -176,6 +191,12 @@ fun DownloadTaskEntity.toDownloadTask(): DownloadTask = DownloadTask(
     cookieProfileId = cookieProfileId,
     hasInfo = hasInfo,
     playlistIndex = playlistIndex,
+    customFileStem = customFileStem,
+    outputTemplateOverride = outputTemplateOverride,
+    videoResolutionCode = videoResolutionCode,
+    audioQualityCode = audioQualityCode,
+    extractAudioOverride = extractAudioOverride,
+    playlistSubdirOverride = playlistSubdirOverride,
     createdAtMillis = createdAtMillis,
     updatedAtMillis = updatedAtMillis,
 )
@@ -295,13 +316,29 @@ interface LegacyIdDao {
 
 @Database(
     entities = [DownloadTaskEntity::class, LegacyIdMapEntity::class],
-    version = 1,
+    version = 2,
     exportSchema = true,
 )
 @TypeConverters(TideDlConverters::class)
 abstract class TideDlDatabase : RoomDatabase() {
     abstract fun taskDao(): TaskDao
     abstract fun legacyIdDao(): LegacyIdDao
+}
+
+/**
+ * v1 → v2（第九轮）：download_tasks 加每任务覆盖列
+ * （改名主干/批量模板/高度/码率/类型/子目录），全部可空，
+ * 旧任务读出为 null = 沿用全局偏好，行为不变。
+ */
+val TIDEDL_MIGRATION_1_2 = object : Migration(1, 2) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE download_tasks ADD COLUMN customFileStem TEXT")
+        db.execSQL("ALTER TABLE download_tasks ADD COLUMN outputTemplateOverride TEXT")
+        db.execSQL("ALTER TABLE download_tasks ADD COLUMN videoResolutionCode INTEGER")
+        db.execSQL("ALTER TABLE download_tasks ADD COLUMN audioQualityCode INTEGER")
+        db.execSQL("ALTER TABLE download_tasks ADD COLUMN extractAudioOverride INTEGER")
+        db.execSQL("ALTER TABLE download_tasks ADD COLUMN playlistSubdirOverride INTEGER")
+    }
 }
 
 // ------------------------------------------------------------------

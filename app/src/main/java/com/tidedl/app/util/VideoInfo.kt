@@ -191,6 +191,11 @@ data class PlaylistEntry(
     val uploader: String? = null,
     val channel: String? = null,
     val thumbnails: List<Thumbnail>? = emptyList(),
+    // 第九轮播放列表排序：flat entries 不一定带日期，带了才解析，
+    // 没带保持 null，UI 不展示日期排序（不假装有数据）。
+    val timestamp: Long? = null,
+    @SerialName("upload_date") val uploadDate: String? = null,
+    @SerialName("release_timestamp") val releaseTimestamp: Long? = null,
 )
 
 @Serializable

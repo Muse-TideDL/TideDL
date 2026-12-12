@@ -46,6 +46,8 @@ import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Waves
 import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.Pause
+import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.OutlinedButton
@@ -58,7 +60,15 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
+import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
@@ -113,7 +123,11 @@ import com.tidedl.app.download.Task.DownloadState.ReadyWithInfo
 import com.tidedl.app.download.Task.DownloadState.Running
 import com.tidedl.app.tidedl.FailedLinkStore
 import com.tidedl.app.tidedl.TideDlSchedulerAdapter
+import com.tidedl.core.queue.DownloadTask
 import com.tidedl.core.queue.FailedLinkRecord
+import com.tidedl.core.queue.QueueActionPolicy
+import com.tidedl.core.queue.TaskStatus
+import com.tidedl.core.engine.EngineId
 import com.tidedl.app.ui.common.HapticFeedback.slightHapticFeedback
 import com.tidedl.app.ui.common.LocalDarkTheme
 import com.tidedl.app.ui.common.LocalFixedColorRoles
@@ -204,6 +218,8 @@ sealed interface UiAction {
 
     data object Cancel : UiAction
 
+    data object Pause : UiAction
+
     data object Delete : UiAction
 
     data object Resume : UiAction
@@ -227,6 +243,13 @@ fun DownloadPageV2(
     val uriHandler = LocalUriHandler.current
 
     val failedLinks by FailedLinkStore.linksFlow.collectAsStateWithLifecycle()
+    // 第九轮队列快照（Room 投影）：排队/图片任务区 + 卡片暂停状态。
+    val queueSnapshot by (schedulerAdapter?.queueSnapshot
+        ?: kotlinx.coroutines.flow.MutableStateFlow(emptyList()))
+        .collectAsStateWithLifecycle()
+    val roomStatusBySealId = queueSnapshot
+        .mapNotNull { item -> item.sealId?.let { it to item.task.status } }
+        .toMap()
     var preferencesForRetry by remember {
         mutableStateOf(DownloadUtil.DownloadPreferences.createFromPreferences())
     }
@@ -246,6 +269,33 @@ fun DownloadPageV2(
             dialogViewModel.postAction(Action.ShowSheet(listOf(record.url)))
         },
         onFailedDelete = { record -> FailedLinkStore.remove(record.normalizedUrl) },
+        queueSnapshot = queueSnapshot,
+        roomStatusBySealId = roomStatusBySealId,
+        onQueueAction = { task, action ->
+            val adapter = schedulerAdapter
+            if (adapter != null) {
+                scope.launch(Dispatchers.IO) {
+                    val ok = runCatching {
+                        when (action) {
+                            QueueActionPolicy.SwipeAction.PAUSE ->
+                                adapter.pauseTask(task.id).isSuccess
+                            QueueActionPolicy.SwipeAction.RESUME ->
+                                adapter.resumeTask(task.id).isSuccess
+                            QueueActionPolicy.SwipeAction.RETRY ->
+                                adapter.retryTask(task.id).isSuccess
+                            QueueActionPolicy.SwipeAction.DELETE ->
+                                adapter.removeTask(task.id)
+                            QueueActionPolicy.SwipeAction.NONE -> false
+                        }
+                    }.getOrDefault(false)
+                    if (!ok) {
+                        withContext(Dispatchers.Main) {
+                            context.makeToast(R.string.tidedl_task_action_failed)
+                        }
+                    }
+                }
+            }
+        },
         downloadCallback = {
             view.slightHapticFeedback()
             dialogViewModel.postAction(Action.ShowSheet())
@@ -274,6 +324,22 @@ fun DownloadPageV2(
                     }
                 } else {
                     downloader.cancel(task)
+                }
+            }
+            UiAction.Pause -> {
+                val adapter = schedulerAdapter
+                if (adapter != null) {
+                    scope.launch(Dispatchers.IO) {
+                        val ok = runCatching { adapter.pauseSealTask(task) }
+                            .getOrDefault(false)
+                        if (!ok) {
+                            withContext(Dispatchers.Main) {
+                                context.makeToast(R.string.tidedl_task_action_failed)
+                            }
+                        }
+                    }
+                } else {
+                    context.makeToast(R.string.tidedl_task_action_failed)
                 }
             }
             UiAction.Delete -> {
@@ -414,6 +480,9 @@ fun DownloadPageImplV2(
     onFailedRetry: (FailedLinkRecord) -> Unit = {},
     onFailedConfigure: (FailedLinkRecord) -> Unit = {},
     onFailedDelete: (FailedLinkRecord) -> Unit = {},
+    queueSnapshot: List<TideDlSchedulerAdapter.QueueSnapshotItem> = emptyList(),
+    roomStatusBySealId: Map<String, TaskStatus> = emptyMap(),
+    onQueueAction: (DownloadTask, QueueActionPolicy.SwipeAction) -> Unit = { _, _ -> },
     onActionPost: (Task, UiAction) -> Unit,
 ) {
     var activeFilter by remember { mutableStateOf(Filter.All) }
@@ -426,6 +495,29 @@ fun DownloadPageImplV2(
 
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
     var selectedTask by remember { mutableStateOf<Task?>(null) }
+    // 第九轮：暂停/继续撤销 Snackbar + 删除确认（防滑动误触）。
+    val snackbarHostState = remember { SnackbarHostState() }
+    var pendingDeleteTitle by remember { mutableStateOf<String?>(null) }
+    var pendingDeleteActive by remember { mutableStateOf(false) }
+    var pendingDeleteAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val pausedText = stringResource(R.string.tidedl_task_paused)
+    val resumedText = stringResource(R.string.tidedl_task_resumed)
+    val undoText = stringResource(R.string.tidedl_undo)
+    fun showUndoSnackbar(message: String, undo: () -> Unit) {
+        scope.launch {
+            val result = snackbarHostState.showSnackbar(
+                message = message,
+                actionLabel = undoText,
+                withDismissAction = true,
+            )
+            if (result == SnackbarResult.ActionPerformed) undo()
+        }
+    }
+    fun requestDelete(title: String, active: Boolean, action: () -> Unit) {
+        pendingDeleteTitle = title
+        pendingDeleteActive = active
+        pendingDeleteAction = action
+    }
     val view = LocalView.current
 
     fun showActionSheet(task: Task) {
@@ -446,6 +538,7 @@ fun DownloadPageImplV2(
     Scaffold(
         modifier = modifier.fillMaxSize().statusBarsPadding(),
         containerColor = MaterialTheme.colorScheme.surface,
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         floatingActionButton = { FABs(modifier = Modifier, downloadCallback = downloadCallback) },
     ) { windowInsetsPadding ->
         val lazyListState = rememberLazyGridState()
@@ -539,6 +632,53 @@ fun DownloadPageImplV2(
                             )
                         }
                     }
+                    // 第九轮排队/图片任务区：V2 列表里没有卡片的任务
+                    // （排队未启动、图片任务）在这里暂停/继续/删除，
+                    // 与卡片同一套状态口径（QueueActionPolicy）。
+                    val queueItems = queueSnapshot.filter { item ->
+                        item.task.status in listOf(
+                            TaskStatus.QUEUED, TaskStatus.PAUSED,
+                            TaskStatus.FAILED, TaskStatus.DOWNLOADING,
+                        ) && (item.task.engine == EngineId.NATIVE_IMAGE ||
+                            item.sealId == null ||
+                            taskDownloadStateMap.keys.none { it.id == item.sealId })
+                    }
+                    if (queueItems.isNotEmpty() && activeFilter == Filter.All) {
+                        item(span = { GridItemSpan(maxLineSpan) }) {
+                            QueueTasksSection(
+                                items = queueItems,
+                                onAction = { task, action ->
+                                    when (action) {
+                                        QueueActionPolicy.SwipeAction.PAUSE -> {
+                                            onQueueAction(task, action)
+                                            showUndoSnackbar(pausedText) {
+                                                onQueueAction(
+                                                    task,
+                                                    QueueActionPolicy.SwipeAction.RESUME,
+                                                )
+                                            }
+                                        }
+                                        QueueActionPolicy.SwipeAction.RESUME,
+                                        QueueActionPolicy.SwipeAction.RETRY -> {
+                                            onQueueAction(task, action)
+                                            showUndoSnackbar(resumedText) {
+                                                onQueueAction(
+                                                    task,
+                                                    QueueActionPolicy.SwipeAction.PAUSE,
+                                                )
+                                            }
+                                        }
+                                        QueueActionPolicy.SwipeAction.DELETE ->
+                                            requestDelete(
+                                                task.title ?: task.normalizedUrl,
+                                                QueueActionPolicy.deleteNeedsConfirm(task.status),
+                                            ) { onQueueAction(task, action) }
+                                        QueueActionPolicy.SwipeAction.NONE -> {}
+                                    }
+                                },
+                            )
+                        }
+                    }
                     if (filteredMap.isNotEmpty()) {
                         item(span = { GridItemSpan(maxLineSpan) }) {
                             val videoCount =
@@ -562,26 +702,63 @@ fun DownloadPageImplV2(
                                 filteredMap.toList().sortedBy { (_, state) -> state.downloadState },
                             key = { (task, _) -> task.id },
                         ) { (task, state) ->
-                            with(state.viewState) {
-                                VideoCardV2(
-                                    modifier = Modifier.padding(bottom = 20.dp).padding(),
-                                    viewState = this,
-                                    actionButton = {
-                                        ActionButton(
-                                            modifier = Modifier,
-                                            downloadState = state.downloadState,
-                                        ) {
-                                            onActionPost(task, it)
+                            val roomStatus = roomStatusBySealId[task.id]
+                            QueueSwipeBox(
+                                modifier = Modifier.padding(bottom = 20.dp),
+                                status = roomStatus,
+                                onStartAction = {
+                                    when (roomStatus?.let {
+                                        QueueActionPolicy.startToEndAction(it)
+                                    }) {
+                                        QueueActionPolicy.SwipeAction.PAUSE -> {
+                                            onActionPost(task, UiAction.Pause)
+                                            showUndoSnackbar(pausedText) {
+                                                onActionPost(task, UiAction.Resume)
+                                            }
                                         }
-                                    },
-                                    stateIndicator = {
-                                        CardStateIndicator(
-                                            modifier = Modifier,
-                                            downloadState = state.downloadState,
-                                        )
-                                    },
-                                    onButtonClick = { showActionSheet(task) },
-                                )
+                                        QueueActionPolicy.SwipeAction.RESUME,
+                                        QueueActionPolicy.SwipeAction.RETRY -> {
+                                            onActionPost(task, UiAction.Resume)
+                                            showUndoSnackbar(resumedText) {
+                                                onActionPost(task, UiAction.Pause)
+                                            }
+                                        }
+                                        else -> {}
+                                    }
+                                },
+                                onDeleteRequest = {
+                                    requestDelete(
+                                        state.viewState.title,
+                                        roomStatus?.let {
+                                            QueueActionPolicy.deleteNeedsConfirm(it)
+                                        } ?: (state.downloadState is Running ||
+                                            state.downloadState is FetchingInfo),
+                                    ) { onActionPost(task, UiAction.Delete) }
+                                },
+                            ) {
+                                with(state.viewState) {
+                                    VideoCardV2(
+                                        modifier = Modifier,
+                                        viewState = this,
+                                        actionButton = {
+                                            ActionButton(
+                                                modifier = Modifier,
+                                                downloadState = state.downloadState,
+                                                roomStatus = roomStatus,
+                                            ) {
+                                                onActionPost(task, it)
+                                            }
+                                        },
+                                        stateIndicator = {
+                                            CardStateIndicator(
+                                                modifier = Modifier,
+                                                downloadState = state.downloadState,
+                                                roomStatus = roomStatus,
+                                            )
+                                        },
+                                        onButtonClick = { showActionSheet(task) },
+                                    )
+                                }
                             }
                         }
                     } else {
@@ -591,17 +768,53 @@ fun DownloadPageImplV2(
                             key = { (task, _) -> task.id },
                             span = { GridItemSpan(maxLineSpan) },
                         ) { (task, state) ->
-                            VideoListItem(
+                            val roomStatus = roomStatusBySealId[task.id]
+                            QueueSwipeBox(
                                 modifier = Modifier.padding(bottom = 16.dp),
-                                viewState = state.viewState,
-                                stateIndicator = {
-                                    ListItemStateText(
-                                        modifier = Modifier.padding(top = 3.dp),
-                                        downloadState = state.downloadState,
-                                    )
+                                status = roomStatus,
+                                onStartAction = {
+                                    when (roomStatus?.let {
+                                        QueueActionPolicy.startToEndAction(it)
+                                    }) {
+                                        QueueActionPolicy.SwipeAction.PAUSE -> {
+                                            onActionPost(task, UiAction.Pause)
+                                            showUndoSnackbar(pausedText) {
+                                                onActionPost(task, UiAction.Resume)
+                                            }
+                                        }
+                                        QueueActionPolicy.SwipeAction.RESUME,
+                                        QueueActionPolicy.SwipeAction.RETRY -> {
+                                            onActionPost(task, UiAction.Resume)
+                                            showUndoSnackbar(resumedText) {
+                                                onActionPost(task, UiAction.Pause)
+                                            }
+                                        }
+                                        else -> {}
+                                    }
                                 },
-                                onButtonClick = { showActionSheet(task) },
-                            )
+                                onDeleteRequest = {
+                                    requestDelete(
+                                        state.viewState.title,
+                                        roomStatus?.let {
+                                            QueueActionPolicy.deleteNeedsConfirm(it)
+                                        } ?: (state.downloadState is Running ||
+                                            state.downloadState is FetchingInfo),
+                                    ) { onActionPost(task, UiAction.Delete) }
+                                },
+                            ) {
+                                VideoListItem(
+                                    modifier = Modifier,
+                                    viewState = state.viewState,
+                                    stateIndicator = {
+                                        ListItemStateText(
+                                            modifier = Modifier.padding(top = 3.dp),
+                                            downloadState = state.downloadState,
+                                            roomStatus = roomStatus,
+                                        )
+                                    },
+                                    onButtonClick = { showActionSheet(task) },
+                                )
+                            }
                         }
                     }
                 }
@@ -615,6 +828,31 @@ fun DownloadPageImplV2(
                 )
             }
         }
+    }
+    if (pendingDeleteAction != null) {
+        AlertDialog(
+            onDismissRequest = { pendingDeleteAction = null },
+            title = { Text(stringResource(R.string.tidedl_delete_task_title)) },
+            text = {
+                Text(
+                    stringResource(
+                        if (pendingDeleteActive) R.string.tidedl_delete_active_desc
+                        else R.string.tidedl_delete_task_desc
+                    ) + "\n\n" + (pendingDeleteTitle ?: "")
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingDeleteAction?.invoke()
+                    pendingDeleteAction = null
+                }) { Text(stringResource(R.string.delete)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteAction = null }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            },
+        )
     }
     if (selectedTask != null) {
         val task = selectedTask!!
@@ -639,6 +877,195 @@ fun DownloadPageImplV2(
     }
 }
 
+
+/**
+ * 第九轮队列滑动包装：右滑暂停/继续（按 Room 状态切换）、
+ * 左滑删除（弹确认，不直接删）。滑动后卡片回弹，状态变化
+ * 由 Room 快照/V2 镜像刷新呈现，不靠滑动把卡片划走。
+ * 未映射任务（status=null，自定义命令等）右滑禁用，左滑删除。
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun QueueSwipeBox(
+    modifier: Modifier = Modifier,
+    status: TaskStatus?,
+    onStartAction: () -> Unit,
+    onDeleteRequest: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    val startAction = status?.let { QueueActionPolicy.startToEndAction(it) }
+        ?: QueueActionPolicy.SwipeAction.NONE
+    val dismissState = rememberSwipeToDismissBoxState(
+        confirmValueChange = { value ->
+            when (value) {
+                SwipeToDismissBoxValue.StartToEnd -> onStartAction()
+                SwipeToDismissBoxValue.EndToStart -> onDeleteRequest()
+                SwipeToDismissBoxValue.Settled -> {}
+            }
+            false // 永远回弹：动作已执行/确认框已弹，卡片不划走
+        }
+    )
+    SwipeToDismissBox(
+        modifier = modifier,
+        state = dismissState,
+        enableDismissFromStartToEnd = startAction != QueueActionPolicy.SwipeAction.NONE,
+        enableDismissFromEndToStart = true,
+        backgroundContent = {
+            val isStart = dismissState.dismissDirection ==
+                SwipeToDismissBoxValue.StartToEnd
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(
+                        if (isStart) MaterialTheme.colorScheme.secondaryContainer
+                        else MaterialTheme.colorScheme.errorContainer
+                    )
+                    .padding(horizontal = 20.dp),
+                contentAlignment = if (isStart) Alignment.CenterStart
+                else Alignment.CenterEnd,
+            ) {
+                Icon(
+                    imageVector = when {
+                        !isStart -> Icons.Outlined.Delete
+                        startAction == QueueActionPolicy.SwipeAction.PAUSE ->
+                            Icons.Outlined.Pause
+                        else -> Icons.Outlined.PlayArrow
+                    },
+                    contentDescription = null,
+                    tint = if (isStart) MaterialTheme.colorScheme.onSecondaryContainer
+                    else MaterialTheme.colorScheme.onErrorContainer,
+                )
+            }
+        },
+    ) {
+        content()
+    }
+}
+
+/**
+ * 第九轮排队/图片任务区：排队未启动与图片任务在 V2 列表没有
+ * 卡片，在这里展示并可暂停/继续/重试/删除（按钮与滑动同口径）。
+ */
+@Composable
+private fun QueueTasksSection(
+    items: List<TideDlSchedulerAdapter.QueueSnapshotItem>,
+    onAction: (DownloadTask, QueueActionPolicy.SwipeAction) -> Unit,
+) {
+    Column(modifier = Modifier.fillMaxWidth().padding(bottom = 20.dp)) {
+        Text(
+            text = stringResource(R.string.tidedl_queue_section),
+            style = MaterialTheme.typography.titleMedium,
+        )
+        Text(
+            text = stringResource(R.string.tidedl_queue_section_desc),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 4.dp, bottom = 12.dp),
+        )
+        items.forEach { item ->
+            val task = item.task
+            QueueSwipeBox(
+                modifier = Modifier.padding(bottom = 10.dp),
+                status = task.status,
+                onStartAction = {
+                    onAction(task, QueueActionPolicy.startToEndAction(task.status))
+                },
+                onDeleteRequest = {
+                    onAction(task, QueueActionPolicy.SwipeAction.DELETE)
+                },
+            ) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.padding(14.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (task.engine == EngineId.NATIVE_IMAGE) {
+                                Icon(
+                                    Icons.Outlined.Image,
+                                    contentDescription = stringResource(R.string.tidedl_image_task),
+                                    modifier = Modifier.size(18.dp),
+                                    tint = MaterialTheme.colorScheme.primary,
+                                )
+                                Spacer(Modifier.width(8.dp))
+                            }
+                            Text(
+                                text = task.title?.takeIf { it.isNotBlank() }
+                                    ?: task.normalizedUrl,
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 2,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            val startAction =
+                                QueueActionPolicy.startToEndAction(task.status)
+                            if (startAction != QueueActionPolicy.SwipeAction.NONE) {
+                                IconButton(onClick = { onAction(task, startAction) }) {
+                                    Icon(
+                                        imageVector = if (
+                                            startAction == QueueActionPolicy.SwipeAction.PAUSE
+                                        ) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
+                                        contentDescription = stringResource(
+                                            if (startAction ==
+                                                QueueActionPolicy.SwipeAction.PAUSE
+                                            ) R.string.tidedl_pause else R.string.resume
+                                        ),
+                                    )
+                                }
+                            }
+                            IconButton(onClick = {
+                                onAction(task, QueueActionPolicy.SwipeAction.DELETE)
+                            }) {
+                                Icon(
+                                    Icons.Outlined.Delete,
+                                    stringResource(R.string.delete),
+                                )
+                            }
+                        }
+                        Text(
+                            text = stringResource(
+                                when (task.status) {
+                                    TaskStatus.QUEUED -> R.string.tidedl_queued
+                                    TaskStatus.PAUSED -> R.string.tidedl_paused
+                                    TaskStatus.DOWNLOADING -> R.string.status_downloading
+                                    TaskStatus.FAILED -> R.string.status_error
+                                    else -> R.string.tidedl_queued
+                                }
+                            ) + if (task.progress > 0f && task.status != TaskStatus.FAILED) {
+                                " · ${(task.progress * 100).toInt()}%"
+                            } else {
+                                ""
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 4.dp),
+                        )
+                        if (task.errorMessage != null && task.status == TaskStatus.FAILED) {
+                            Text(
+                                text = task.errorMessage!!,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                                maxLines = 2,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(top = 4.dp),
+                            )
+                        }
+                        if (task.status == TaskStatus.DOWNLOADING ||
+                            task.status == TaskStatus.PAUSED
+                        ) {
+                            LinearProgressIndicator(
+                                progress = { task.progress.coerceIn(0f, 1f) },
+                                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
 
 /**
  * 失败链接区（第七轮）：解析/下载失败的链接保留在这里，可一键重试、

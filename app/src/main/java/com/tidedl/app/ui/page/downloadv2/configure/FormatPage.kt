@@ -106,6 +106,7 @@ import com.tidedl.app.tidedl.TideDlBridge
 import com.tidedl.app.tidedl.TideDlSchedulerAdapter
 import com.tidedl.core.engine.EngineId
 import com.tidedl.core.engine.SplitPlan
+import com.tidedl.core.naming.RenamePolicy
 import com.tidedl.core.preview.PreviewModel
 import com.tidedl.app.util.PreferenceUtil.getString
 import com.tidedl.app.util.PreferenceUtil.updateString
@@ -896,11 +897,17 @@ private fun RenameDialog(
     onConfirm: (String) -> Unit,
 ) {
     var filename by remember { mutableStateOf(initialValue) }
+    // 第九轮改名口径：字节数实时显示，超 140B 明示截断后效果，
+    // 非法字符清理明示；与原标题相同则不算改名（传空）。
+    val evaluation = RenamePolicy.evaluate(filename)
     TideDLDialog(
         onDismissRequest = onDismissRequest,
         confirmButton = {
             ConfirmButton {
-                onConfirm(filename)
+                onConfirm(
+                    if (RenamePolicy.isSameAsOriginal(filename, initialValue)) ""
+                    else evaluation.effective
+                )
                 onDismissRequest()
             }
         },
@@ -913,7 +920,30 @@ private fun RenameDialog(
                     modifier = Modifier.padding(horizontal = 24.dp),
                     value = filename,
                     onValueChange = { filename = it },
-                    label = { Text(text = stringResource(id = R.string.title)) },
+                    label = { Text(text = stringResource(id = R.string.tidedl_rename_stem)) },
+                    supportingText = {
+                        Column {
+                            Text(
+                                stringResource(
+                                    R.string.tidedl_rename_bytes,
+                                    evaluation.cleanedBytes,
+                                    RenamePolicy.STEM_BUDGET_BYTES,
+                                )
+                            )
+                            if (evaluation.truncated) {
+                                Text(
+                                    stringResource(
+                                        R.string.tidedl_rename_truncated,
+                                        evaluation.effective,
+                                    )
+                                )
+                            }
+                            if (evaluation.sanitized) {
+                                Text(stringResource(R.string.tidedl_rename_sanitized))
+                            }
+                            Text(stringResource(R.string.tidedl_rename_image_note))
+                        }
+                    },
                     trailingIcon = { if (filename == initialValue) ClearButton { filename = "" } },
                 )
             }

@@ -152,6 +152,92 @@ class TideDlSchedulerAdapterTest {
         assertEquals(TaskStatus.PAUSED, store.getById(task.id)?.status)
     }
 
+    /** 记录型假 V2：真实维护 taskStateMap，cancel 置 Canceled。 */
+    private class RecordingDownloader : com.tidedl.app.download.DownloaderV2 {
+        val map = androidx.compose.runtime.mutableStateMapOf<Task, Task.State>()
+        override fun getTaskStateMap() = map
+        override fun cancel(task: Task): Boolean {
+            val state = map[task] ?: return false
+            map[task] = state.copy(
+                downloadState = Task.DownloadState.Canceled(
+                    Task.RestartableAction.Download
+                )
+            )
+            return true
+        }
+        override fun restart(task: Task) {
+            map[task]?.let { map[task] = it.copy(downloadState = Task.DownloadState.Idle) }
+        }
+        override fun enqueue(task: Task) {
+            map[task] = Task.State(
+                Task.DownloadState.Idle, null,
+                Task.ViewState(url = task.url, title = task.url),
+            )
+        }
+        override fun enqueue(task: Task, state: Task.State) { map[task] = state }
+        override fun remove(task: Task): Boolean = map.remove(task) != null
+    }
+
+    @Test
+    fun pauseQueuedFreesSlotAndResumeReusesSealTask() = runBlocking {
+        // 第九轮：排队中可暂停且不被泵启动；暂停释放名额；
+        // 继续复用 V2 原任务（改名/批量偏好不丢、映射不冲突）。
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val fake = RecordingDownloader()
+        val adapter2 = TideDlSchedulerAdapter(
+            context = context,
+            scheduler = InMemoryQueueScheduler(store = store),
+            taskStore = store,
+            idMap = RoomTaskIdMap(db.legacyIdDao()),
+            taskDao = db.taskDao(),
+            downloader = fake,
+            gate = BackupRestoreGate(),
+        )
+        val tasks = (1..4).map { i ->
+            val url = "https://example.com/v$i"
+            val seal = sealTaskWithState(url)
+            adapter2.enqueuePair(downloadTask(url), seal).getOrNull()!! to seal
+        }
+        assertEquals(TaskStatus.DOWNLOADING, store.getById(tasks[0].first.id)?.status)
+        assertEquals(TaskStatus.QUEUED, store.getById(tasks[3].first.id)?.status)
+        // 排队中暂停
+        assertTrue(adapter2.pauseTask(tasks[3].first.id).isSuccess)
+        assertEquals(TaskStatus.PAUSED, store.getById(tasks[3].first.id)?.status)
+        // 暂停在跑任务释放名额，但暂停中的排队任务不被顶上来
+        assertTrue(adapter2.pauseTask(tasks[0].first.id).isSuccess)
+        assertEquals(TaskStatus.PAUSED, store.getById(tasks[3].first.id)?.status)
+        // 继续排队任务：用入队时挂起的原 Seal Task 启动
+        assertTrue(adapter2.resumeTask(tasks[3].first.id).isSuccess)
+        assertEquals(TaskStatus.DOWNLOADING, store.getById(tasks[3].first.id)?.status)
+        assertTrue(fake.map.keys.any { it.id == tasks[3].second.task.id })
+        // 下载中暂停再继续：复用 V2 原任务，映射不变
+        assertTrue(adapter2.pauseTask(tasks[3].first.id).isSuccess)
+        assertTrue(adapter2.resumeTask(tasks[3].first.id).isSuccess)
+        assertEquals(TaskStatus.DOWNLOADING, store.getById(tasks[3].first.id)?.status)
+        assertEquals(tasks[3].second.task.id, db.legacyIdDao().getSealId(tasks[3].first.id))
+        // 队列快照含暂停任务（下载页排队区数据源）
+        assertTrue(
+            adapter2.queueSnapshot.value.any {
+                it.task.id == tasks[0].first.id && it.task.status == TaskStatus.PAUSED
+            }
+        )
+    }
+
+    @Test
+    fun enqueuePairPersistsRenameStem() = runBlocking {
+        // 第九轮改名：Seal 偏好 newTitle 落到任务字段供重建恢复。
+        val url = "https://example.com/renamed"
+        val prefs = com.tidedl.app.util.DownloadUtil.DownloadPreferences.EMPTY
+            .copy(newTitle = "我的名字")
+        val sealTask = Task(url = url, preferences = prefs)
+        val seal = TaskFactory.TaskWithState(
+            sealTask,
+            Task.State(Task.DownloadState.Idle, null, Task.ViewState(url = url, title = url)),
+        )
+        val task = adapter.enqueuePair(downloadTask(url), seal).getOrNull()!!
+        assertEquals("我的名字", store.getById(task.id)?.customFileStem)
+    }
+
     @Test
     fun removeTaskDeletesRoomAndMapping() = runBlocking {
         val seal = sealTaskWithState("https://www.youtube.com/watch?v=abc")

@@ -62,6 +62,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tidedl.app.R
+import com.tidedl.core.queue.TaskStatus
 import com.tidedl.app.download.Task
 import com.tidedl.app.download.Task.DownloadState.Canceled
 import com.tidedl.app.download.Task.DownloadState.Completed
@@ -391,7 +392,11 @@ private fun VideoInfoLabel(modifier: Modifier = Modifier, duration: Int, fileSiz
 }
 
 @Composable
-fun CardStateIndicator(modifier: Modifier = Modifier, downloadState: Task.DownloadState) {
+fun CardStateIndicator(
+    modifier: Modifier = Modifier,
+    downloadState: Task.DownloadState,
+    roomStatus: TaskStatus? = null,
+) {
     Surface(
         modifier = modifier.padding(vertical = 12.dp, horizontal = 8.dp),
         color = LabelContainerColor,
@@ -400,6 +405,7 @@ fun CardStateIndicator(modifier: Modifier = Modifier, downloadState: Task.Downlo
         CardItemStateText(
             modifier = Modifier.padding(horizontal = 4.dp),
             downloadState = downloadState,
+            roomStatus = roomStatus,
         )
     }
 }
@@ -409,6 +415,7 @@ fun ListItemStateText(
     modifier: Modifier = Modifier,
     isDarkTheme: Boolean = LocalDarkTheme.current.isDarkTheme(),
     downloadState: Task.DownloadState,
+    roomStatus: TaskStatus? = null,
 ) {
     val sizeModifier = Modifier.size(14.dp)
 
@@ -420,7 +427,12 @@ fun ListItemStateText(
         contentKey = { it::class.simpleName },
     ) { downloadState ->
         val text =
-            when (downloadState) {
+            when {
+                // 第九轮：Room PAUSED 与已取消在 V2 镜像里同为 Canceled，
+                // 状态文案以 Room 为准，避免暂停显示成已取消。
+                roomStatus == TaskStatus.PAUSED -> stringResource(R.string.tidedl_paused)
+                roomStatus == TaskStatus.QUEUED -> stringResource(R.string.tidedl_queued)
+                else -> when (downloadState) {
                 is Canceled -> stringResource(R.string.status_canceled)
                 is Completed -> stringResource(R.string.status_downloaded)
                 is Error -> stringResource(R.string.status_error)
@@ -434,6 +446,7 @@ fun ListItemStateText(
                     } else {
                         stringResource(R.string.status_downloading)
                     }
+                }
                 }
             }
         Row(modifier = modifier, verticalAlignment = Alignment.CenterVertically) {
@@ -491,7 +504,11 @@ fun ListItemStateText(
 }
 
 @Composable
-private fun CardItemStateText(modifier: Modifier = Modifier, downloadState: Task.DownloadState) {
+private fun CardItemStateText(
+    modifier: Modifier = Modifier,
+    downloadState: Task.DownloadState,
+    roomStatus: TaskStatus? = null,
+) {
     val errorColor =
         MaterialTheme.colorScheme.run {
             if (LocalDarkTheme.current.isDarkTheme()) error else errorContainer
@@ -500,7 +517,10 @@ private fun CardItemStateText(modifier: Modifier = Modifier, downloadState: Task
     val contentColor = Color.White
 
     val text =
-        when (downloadState) {
+        when {
+            roomStatus == TaskStatus.PAUSED -> R.string.tidedl_paused
+            roomStatus == TaskStatus.QUEUED -> R.string.tidedl_queued
+            else -> when (downloadState) {
             is Canceled -> R.string.status_canceled
             is Completed -> R.string.status_downloaded
             is Error -> R.string.status_error
@@ -508,6 +528,7 @@ private fun CardItemStateText(modifier: Modifier = Modifier, downloadState: Task
             Idle -> R.string.status_enqueued
             ReadyWithInfo -> R.string.status_enqueued
             is Running -> R.string.status_downloading
+            }
         }
     Row(modifier = modifier, verticalAlignment = Alignment.CenterVertically) {
         if (downloadState is Error) {
@@ -532,6 +553,7 @@ private fun CardItemStateText(modifier: Modifier = Modifier, downloadState: Task
 fun ActionButton(
     modifier: Modifier = Modifier,
     downloadState: Task.DownloadState,
+    roomStatus: TaskStatus? = null,
     onActionPost: (UiAction) -> Unit,
 ) =
     when (downloadState) {
@@ -551,11 +573,15 @@ fun ActionButton(
         is FetchingInfo,
         ReadyWithInfo,
         Idle -> {
-            ProgressButton(modifier = modifier, progress = -1f) { onActionPost(UiAction.Cancel) }
+            // 第九轮：暂停图标做实——Room 任务点按暂停（进度保留）；
+            // 未映射任务（自定义命令）无暂停语义，保持取消。
+            ProgressButton(modifier = modifier, progress = -1f) {
+                onActionPost(if (roomStatus != null) UiAction.Pause else UiAction.Cancel)
+            }
         }
         is Running -> {
             ProgressButton(modifier = modifier, progress = downloadState.progress) {
-                onActionPost(UiAction.Cancel)
+                onActionPost(if (roomStatus != null) UiAction.Pause else UiAction.Cancel)
             }
         }
     }

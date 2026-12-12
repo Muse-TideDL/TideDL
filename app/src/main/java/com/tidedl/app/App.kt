@@ -126,6 +126,8 @@ class App : Application() {
                             androidContext(),
                             TideDlDatabase::class.java,
                             "tidedl_database",
+                        ).addMigrations(
+                            com.tidedl.app.tidedl.db.TIDEDL_MIGRATION_1_2,
                         ).build()
                     }
                     single { get<TideDlDatabase>().taskDao() }
