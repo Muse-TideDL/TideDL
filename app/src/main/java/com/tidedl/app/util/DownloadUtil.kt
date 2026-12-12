@@ -2,6 +2,7 @@ package com.tidedl.app.util
 
 import android.media.MediaCodecList
 import android.os.Build
+import android.os.SystemClock
 import android.util.Log
 import androidx.annotation.CheckResult
 import com.tidedl.app.App
@@ -30,6 +31,7 @@ import com.tidedl.app.util.PreferenceUtil.getInt
 import com.tidedl.app.util.PreferenceUtil.getString
 import com.tidedl.app.util.PreferenceUtil.updateBoolean
 import com.tidedl.core.naming.FilenameBudget
+import com.tidedl.core.probe.ProbeCache
 import com.tidedl.core.router.LinkRouter
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLException
@@ -52,6 +54,29 @@ object DownloadUtil {
     private val jsonFormat = Json { ignoreUnknownKeys = true }
 
     private const val TAG = "DownloadUtil"
+
+    /** 第六轮耗时日志统一 tag（logcat 过滤 TideDlPerf 看点击各段耗时）。 */
+    const val PERF_TAG = "TideDlPerf"
+
+    /**
+     * probe 原始 JSON 短时缓存（第六轮）：同一链接在一次点击流程里
+     * 原先串行跑多次 --dump-single-json（取格式、抽图片、入队后
+     * fetchInfo），每次都是 yt-dlp 冷启动 + 网络。缓存 5 分钟后，
+     * 后续步骤与短时重复点击直接命中。只存成功结果；超大 JSON
+     * （>4MB）不存，免得挤占内存。键含偏好哈希：改了格式/Cookie/
+     * 代理等偏好即视为不同 probe，不会拿旧偏好的结果冒充。
+     */
+    private val probeCache = ProbeCache<String, String>()
+
+    /** 超过此大小的 probe JSON 不进缓存（防大播放列表挤占内存）。 */
+    private const val MAX_CACHED_PROBE_JSON_CHARS = 4 * 1024 * 1024
+
+    private fun probeCacheKey(
+        mode: String,
+        url: String,
+        playlistIndex: Int?,
+        preferences: DownloadPreferences,
+    ): String = "$mode|$url|${playlistIndex ?: ""}|${preferences.hashCode()}"
 
     /**
      * 为一次下载/probe 租借该站点的临时 cookies.txt。
@@ -120,11 +145,23 @@ object DownloadUtil {
     private const val CROP_ARTWORK_COMMAND =
         """--ppa "ffmpeg: -c:v mjpeg -vf crop=\"'if(gt(ih,iw),iw,ih)':'if(gt(iw,ih),ih,iw)'\"""""
 
+    /**
+     * 播放列表/单视频 probe（--flat-playlist --dump-single-json）。
+     * 返回 (解析结果, 原始 JSON)：原始 JSON 供 TideDL 预览抽图复用，
+     * 不再为抽图二次 probe（第六轮）。结果走 probe 缓存，5 分钟内
+     * 同链接同偏好重复点击直接命中。
+     */
     @CheckResult
-    fun getPlaylistOrVideoInfo(
+    fun getPlaylistOrVideoInfoWithJson(
         playlistURL: String,
         downloadPreferences: DownloadPreferences = DownloadPreferences.createFromPreferences(),
-    ): Result<YoutubeDLInfo> {
+    ): Result<Pair<YoutubeDLInfo, String>> {
+        val cacheKey = probeCacheKey("flat", playlistURL, null, downloadPreferences)
+        probeCache.get(cacheKey)?.let { cached ->
+            Log.i(PERF_TAG, "probe cache hit (flat) url=$playlistURL")
+            return runCatching { parsePlaylistOrVideoInfo(cached) to cached }
+        }
+        val startedAt = SystemClock.elapsedRealtime()
         val cookieLease =
             if (downloadPreferences.cookies) leaseCookieFile(playlistURL) else null
         return try {
@@ -132,7 +169,6 @@ object DownloadUtil {
                 ToastUtil.makeToastSuspend(context.getString(R.string.fetching_playlist_info))
                 val request = YoutubeDLRequest(playlistURL)
                 with(request) {
-                    //            addOption("--compat-options", "no-youtube-unavailable-videos")
                     addOption("--flat-playlist")
                     addOption("--dump-single-json")
                     addOption("-o", BASENAME)
@@ -157,28 +193,37 @@ object DownloadUtil {
                         }
                     }
                 }
-                execute(request, playlistURL).out.run {
-                    val playlistInfo = jsonFormat.decodeFromString<PlaylistResult>(this)
-                    if (playlistInfo.type != "playlist") {
-                        jsonFormat.decodeFromString<VideoInfo>(this)
-                    } else playlistInfo
+                val rawJson = execute(request, playlistURL).out
+                if (rawJson.length <= MAX_CACHED_PROBE_JSON_CHARS) {
+                    probeCache.put(cacheKey, rawJson)
                 }
+                parsePlaylistOrVideoInfo(rawJson) to rawJson
             }
         } finally {
             cookieLease?.let { releaseCookieFile(it) }
+            Log.i(
+                PERF_TAG,
+                "probe (flat) url=$playlistURL took " +
+                    "${SystemClock.elapsedRealtime() - startedAt}ms",
+            )
+        }
+    }
+
+    private fun parsePlaylistOrVideoInfo(rawJson: String): YoutubeDLInfo {
+        val playlistInfo = jsonFormat.decodeFromString<PlaylistResult>(rawJson)
+        return if (playlistInfo.type != "playlist") {
+            jsonFormat.decodeFromString<VideoInfo>(rawJson)
+        } else {
+            playlistInfo
         }
     }
 
     @CheckResult
-    private fun getVideoInfo(
-        request: YoutubeDLRequest,
-        taskKey: String? = null,
-    ): Result<VideoInfo> =
-        request.runCatching {
-            val response: YoutubeDLResponse =
-                YoutubeDL.getInstance().execute(request, taskKey, null)
-            jsonFormat.decodeFromString(response.out)
-        }
+    fun getPlaylistOrVideoInfo(
+        playlistURL: String,
+        downloadPreferences: DownloadPreferences = DownloadPreferences.createFromPreferences(),
+    ): Result<YoutubeDLInfo> =
+        getPlaylistOrVideoInfoWithJson(playlistURL, downloadPreferences).map { it.first }
 
     /**
      * 组装一次 probe 请求（--dump-single-json / --dump-json）。
@@ -228,45 +273,73 @@ object DownloadUtil {
             addOption("--socket-timeout", "5")
         }
 
+    /** 一次 probe 的同源产物：解析后的 VideoInfo + 原始 JSON（抽图用）。 */
+    data class ProbeOutcome(val info: VideoInfo, val rawJson: String)
+
+    /**
+     * 单次 probe 同时拿 VideoInfo 与原始 JSON（第六轮核心优化）：
+     * 旧流程取格式与抽图片各跑一次相同的 --dump-single-json，
+     * 现在只跑一次、两边复用。原始 JSON 进短时缓存，入队后任务
+     * fetchInfo、短时重复点击（改格式/重试）直接命中，不再起
+     * yt-dlp 进程。失败不缓存，下次点击重新 probe。
+     */
+    @CheckResult
+    fun probeVideoInfo(
+        url: String,
+        playlistIndex: Int? = null,
+        taskKey: String? = null,
+        preferences: DownloadPreferences = DownloadPreferences.createFromPreferences(),
+    ): Result<ProbeOutcome> =
+        fetchVideoInfoJsonFromUrl(url, playlistIndex, taskKey, preferences).map { rawJson ->
+            ProbeOutcome(jsonFormat.decodeFromString<VideoInfo>(rawJson), rawJson)
+        }
+
     @CheckResult
     fun fetchVideoInfoFromUrl(
         url: String,
         playlistIndex: Int? = null,
         taskKey: String? = null,
         preferences: DownloadPreferences = DownloadPreferences.createFromPreferences(),
-    ): Result<VideoInfo> {
-        val cookieLease = if (preferences.cookies) leaseCookieFile(url) else null
-        return try {
-            with(preferences) {
-                getVideoInfo(buildProbeRequest(url, playlistIndex, cookieLease), taskKey)
-            }
-        } finally {
-            cookieLease?.let { releaseCookieFile(it) }
-        }
-    }
+    ): Result<VideoInfo> =
+        probeVideoInfo(url, playlistIndex, taskKey, preferences).map { it.info }
 
     /**
-     * 与 fetchVideoInfoFromUrl 相同的 probe，但返回 --dump-single-json 的
-     * 原文（不解析为 VideoInfo）。供 TideDlBridge 提取图片用——VideoInfo
-     * 只有单个 thumbnail 字段，没有图集列表，图片提取必须读原文。
+     * probe 原始 JSON（--dump-single-json 原文，图片提取读 thumbnails
+     * 必须用原文，VideoInfo 只有单个 thumbnail 字段）。走短时缓存：
+     * 同链接同偏好 5 分钟内只真正跑一次 yt-dlp。
      */
     @CheckResult
     fun fetchVideoInfoJsonFromUrl(
         url: String,
+        playlistIndex: Int? = null,
         taskKey: String? = null,
         preferences: DownloadPreferences = DownloadPreferences.createFromPreferences(),
     ): Result<String> {
+        val cacheKey = probeCacheKey("full", url, playlistIndex, preferences)
+        probeCache.get(cacheKey)?.let { cached ->
+            Log.i(PERF_TAG, "probe cache hit url=$url")
+            return Result.success(cached)
+        }
+        val startedAt = SystemClock.elapsedRealtime()
         val cookieLease = if (preferences.cookies) leaseCookieFile(url) else null
         return try {
             with(preferences) {
                 runCatching {
                     YoutubeDL.getInstance()
-                        .execute(buildProbeRequest(url, null, cookieLease), taskKey, null)
+                        .execute(buildProbeRequest(url, playlistIndex, cookieLease), taskKey, null)
                         .out
+                }.onSuccess { rawJson ->
+                    if (rawJson.length <= MAX_CACHED_PROBE_JSON_CHARS) {
+                        probeCache.put(cacheKey, rawJson)
+                    }
                 }
             }
         } finally {
             cookieLease?.let { releaseCookieFile(it) }
+            Log.i(
+                PERF_TAG,
+                "probe url=$url took ${SystemClock.elapsedRealtime() - startedAt}ms",
+            )
         }
     }
 

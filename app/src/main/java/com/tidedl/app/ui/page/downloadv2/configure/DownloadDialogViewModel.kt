@@ -1,5 +1,6 @@
 package com.tidedl.app.ui.page.downloadv2.configure
 
+import android.os.SystemClock
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -178,14 +179,14 @@ class DownloadDialogViewModel(
      * Stage-0 预览增强：probe 出的 VideoInfo → TideDL PreviewModel / SplitPlan。
      * - 路由不支持（UNSUPPORTED）时不增强，照常走 Seal 原流程（yt-dlp 通用解析
      *   可能仍能下，fallbackNote 已记日志）。
-     * - 只有图库/混合帖才多跑一次 --dump-single-json 取原文抽图；普通视频
-     *   只用 VideoInfo 做预览，避免重复大 dump。
+     * - 原始 JSON 与 VideoInfo 同源于同一次 probe（第六轮），抽图
+     *   不再二次跑 --dump-single-json。
      * - 任何一步失败都回落到纯 VideoInfo 的 FormatSelection，不阻塞下载。
      */
     private fun enrichFormatSelection(
         url: String,
         info: VideoInfo,
-        preferences: DownloadUtil.DownloadPreferences,
+        rawJson: String?,
         audioOnly: Boolean,
     ): SelectionState.FormatSelection {
         val route = tideDlBridge.route(url)
@@ -193,18 +194,9 @@ class DownloadDialogViewModel(
             Log.d(TAG, "路由不支持，跳过 TideDL 预览增强：$url reason=${route.reason}")
             return SelectionState.FormatSelection(info = info)
         }
-        val isDirectImage =
-            com.tidedl.core.image.NativeImageExtractor.isDirectImageUrl(route.normalizedUrl)
-        val rawJson =
-            if (!isDirectImage &&
-                (route.kind == MediaKind.GALLERY || route.kind == MediaKind.MIXED_POST ||
-                    info.formats.isNullOrEmpty())
-            ) {
-                DownloadUtil.fetchVideoInfoJsonFromUrl(url = url, preferences = preferences)
-                    .getOrNull()
-            } else {
-                null
-            }
+        // 第六轮：rawJson 与 info 同源（同一次 probe），不再为抽图
+        // 二次跑 --dump-single-json。普通视频也带着原文无妨，
+        // buildPreview 只在图集/混合帖时用它抽图。
         val (_, preview, splitPlan) =
             runCatching { tideDlBridge.buildPreview(route, info, rawJson) }
                 .getOrElse {
@@ -299,18 +291,17 @@ class DownloadDialogViewModel(
 
         val job =
             viewModelScope.launch(Dispatchers.IO) {
-                DownloadUtil.getPlaylistOrVideoInfo(
+                DownloadUtil.getPlaylistOrVideoInfoWithJson(
                         playlistURL = url,
                         downloadPreferences = preferences,
                     )
-                    .onSuccess { info ->
-                        // 预览增强含阻塞 probe（图库/混合帖取原文 JSON），留在 IO 线程做。
+                    .onSuccess { (info, rawJson) ->
                         val enriched =
                             if (info is VideoInfo) {
                                 enrichFormatSelection(
                                     url = url,
                                     info = info,
-                                    preferences = preferences,
+                                    rawJson = rawJson,
                                     audioOnly = preferences.extractAudio,
                                 )
                             } else {
@@ -352,6 +343,7 @@ class DownloadDialogViewModel(
     }
 
     private fun fetchFormat(action: Action.FetchFormats) {
+        val clickedAt = SystemClock.elapsedRealtime()
         val (url, audioOnly, preferences) = action
         // 直链图片不用 yt-dlp probe；延期图集直接如实提示，不假装解析。
         val route = tideDlBridge.route(url)
@@ -384,20 +376,24 @@ class DownloadDialogViewModel(
 
         val job =
             viewModelScope.launch(Dispatchers.IO) {
-                DownloadUtil.fetchVideoInfoFromUrl(
+                DownloadUtil.probeVideoInfo(
                         url = url,
                         preferences = preferences.copy(extractAudio = audioOnly),
                         taskKey = "FetchFormat_$url",
                     )
-                    .onSuccess { info ->
-                        // 预览增强含阻塞 probe（图库/混合帖取原文 JSON），留在 IO 线程做。
+                    .onSuccess { outcome ->
                         val enriched =
                             enrichFormatSelection(
                                 url = url,
-                                info = info,
-                                preferences = preferences,
+                                info = outcome.info,
+                                rawJson = outcome.rawJson,
                                 audioOnly = audioOnly,
                             )
+                        Log.i(
+                            DownloadUtil.PERF_TAG,
+                            "fetchFormat click->formatPage url=$url took " +
+                                "${SystemClock.elapsedRealtime() - clickedAt}ms",
+                        )
                         withContext(Dispatchers.Main) {
                             mSelectionStateFlow.update { enriched }
                             hideDialog()
@@ -450,13 +446,13 @@ class DownloadDialogViewModel(
         if (tideDlBridge.imageHint(route).hint == ImageEntryPolicy.Hint.DIRECT_IMAGE) {
             return imageFallbackSelection(url, preferences) to false
         }
-        val info = DownloadUtil.fetchVideoInfoFromUrl(url = url, preferences = preferences)
+        val outcome = DownloadUtil.probeVideoInfo(url = url, preferences = preferences)
             .getOrNull()
-        if (info != null) {
+        if (outcome != null) {
             return enrichFormatSelection(
                 url = url,
-                info = info,
-                preferences = preferences,
+                info = outcome.info,
+                rawJson = outcome.rawJson,
                 audioOnly = preferences.extractAudio,
             ) to false
         }
@@ -491,6 +487,27 @@ class DownloadDialogViewModel(
         imageOnly: Boolean = false,
     ) {
         val existingSelection = mSelectionStateFlow.value as? SelectionState.FormatSelection
+        val clickedAt = SystemClock.elapsedRealtime()
+        // 第六轮即时反馈：混合帖/图集预设下载要先 probe 才能入队，
+        // 旧流程点完弹窗消失、任务卡迟迟不出现，像没反应。需要
+        // probe 时点击当下就 toast 明示正在解析；普通视频入队即时
+        // 出现任务卡，不额外打扰。
+        val needsProbe = urlList.any { url ->
+            val route = tideDlBridge.route(url)
+            ImageEntryPolicy.presetPlan(
+                route = route,
+                hasMatchingPreview = existingSelection?.let {
+                    it.splitPlan?.parentUrl == route.normalizedUrl ||
+                        it.previewModel?.sourceUrl == route.normalizedUrl
+                } == true,
+                imageOnly = imageOnly,
+            ) == ImageEntryPolicy.PresetPlan.PROBE_THEN_DOWNLOAD
+        }
+        if (needsProbe) {
+            viewModelScope.launch(Dispatchers.Main) {
+                App.context.makeToast(R.string.tidedl_resolving_link)
+            }
+        }
         viewModelScope.launch(Dispatchers.IO) {
             urlList.forEach { url ->
                 val route = tideDlBridge.route(url)
@@ -575,14 +592,28 @@ class DownloadDialogViewModel(
                         hasInfo = selection?.info != null,
                     )
                     val sealTask = Task(url = url, preferences = preferences)
-                    val sealState = com.tidedl.app.download.Task.State(
-                        com.tidedl.app.download.Task.DownloadState.Idle,
-                        null,
-                        com.tidedl.app.download.Task.ViewState(
-                            url = url,
-                            title = selection?.info?.title ?: url,
-                        ),
-                    )
+                    // 第六轮：预设 probe 已拿到 VideoInfo 时直接以
+                    // ReadyWithInfo 入队，跳过入队后 fetchInfo 的
+                    // 又一次 probe（旧流程同一链接跑三次 dump）。
+                    // 无格式（纯图片兜底等）保持 Idle，语义不变。
+                    val probedInfo = selection?.info
+                        ?.takeIf { !it.formats.isNullOrEmpty() }
+                    val sealState = if (probedInfo != null) {
+                        com.tidedl.app.download.Task.State(
+                            com.tidedl.app.download.Task.DownloadState.ReadyWithInfo,
+                            probedInfo,
+                            com.tidedl.app.download.Task.ViewState.fromVideoInfo(probedInfo),
+                        )
+                    } else {
+                        com.tidedl.app.download.Task.State(
+                            com.tidedl.app.download.Task.DownloadState.Idle,
+                            null,
+                            com.tidedl.app.download.Task.ViewState(
+                                url = url,
+                                title = selection?.info?.title ?: url,
+                            ),
+                        )
+                    }
                     adapter.enqueuePair(
                         task,
                         com.tidedl.app.download.TaskFactory.TaskWithState(sealTask, sealState),
@@ -595,6 +626,11 @@ class DownloadDialogViewModel(
                             .onFailure { e -> Log.e(TAG, "V2 直连入队也失败：$url", e) }
                     }
                     if (!enqueued) toastOnMain(R.string.tidedl_enqueue_failed)
+                    Log.i(
+                        DownloadUtil.PERF_TAG,
+                        "preset click->enqueue url=$url took " +
+                            "${SystemClock.elapsedRealtime() - clickedAt}ms",
+                    )
                     // 混合帖：视频入队后图片子任务同组入队（预设已 probe，
                     // 不再因为没进格式页就丢图）。
                     if (imageSubtask != null && selection != null) {

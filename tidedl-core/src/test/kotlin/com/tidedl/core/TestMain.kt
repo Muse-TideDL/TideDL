@@ -9,6 +9,7 @@ import com.tidedl.core.image.NativeImageExtractorTest
 import com.tidedl.core.naming.FilenameBudgetTest
 import com.tidedl.core.naming.NamingTemplateTest
 import com.tidedl.core.preview.PreviewModelTest
+import com.tidedl.core.probe.ProbeCacheTest
 import com.tidedl.core.queue.BackupMigrationTest
 import com.tidedl.core.queue.BackupRestoreGateTest
 import com.tidedl.core.queue.RoomSchemaTest
@@ -44,6 +45,7 @@ fun main() {
         SealShellBridgeTest.runAll(),
         ImageDownloaderTest.runAll(),
         ImageEntryPolicyTest.runAll(),
+        ProbeCacheTest.runAll(),
     )
     var totalPassed = 0
     var totalFailed = 0

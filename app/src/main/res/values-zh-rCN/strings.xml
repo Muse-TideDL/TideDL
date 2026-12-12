@@ -458,6 +458,7 @@
     <string name="tidedl_download_images">下载 %1$d 张图片</string>
     <string name="tidedl_download_selected_images">下载已选图片</string>
     <string name="tidedl_no_images_found">这个链接里没有找到可下载的图片</string>
+    <string name="tidedl_resolving_link">正在解析链接，马上开始下载…</string>
     <string name="tidedl_images_probe_failed">图片识别失败，这次只下视频；可选「自定义」重试图片识别</string>
     <string name="tidedl_image_only_note">纯图片帖，在下方勾选要下载的图片</string>
     <string name="tidedl_home_subtitle">视频 · 音频 · 图片</string>

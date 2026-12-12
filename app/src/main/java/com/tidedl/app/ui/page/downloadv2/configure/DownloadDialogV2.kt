@@ -424,9 +424,18 @@ private fun DownloadDialogContent(
             }
 
             is Loading -> {
+                // 第六轮：转圈之外明示正在解析，避免「点了没反应」体感。
                 Column(modifier = Modifier.fillMaxWidth().padding(vertical = 120.dp)) {
                     CircularProgressIndicator(
                         modifier = Modifier.align(Alignment.CenterHorizontally)
+                    )
+                    Text(
+                        text = stringResource(R.string.fetching_info),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .align(Alignment.CenterHorizontally)
+                            .padding(top = 16.dp),
                     )
                 }
             }

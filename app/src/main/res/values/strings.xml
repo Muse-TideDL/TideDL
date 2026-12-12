@@ -469,6 +469,7 @@
     <string name="tidedl_download_images">Download %1$d images</string>
     <string name="tidedl_download_selected_images">Download selected images</string>
     <string name="tidedl_no_images_found">No downloadable images were found in this link</string>
+    <string name="tidedl_resolving_link">Resolving link, download will start in a moment…</string>
     <string name="tidedl_images_probe_failed">Could not detect images; downloading the video only. Try Custom to retry image detection</string>
     <string name="tidedl_image_only_note">Pure image post — select images below to download</string>
     <string name="tidedl_home_subtitle">Video · Audio · Images</string>
