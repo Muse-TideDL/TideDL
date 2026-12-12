@@ -37,6 +37,9 @@ object DatabaseUtil {
 
     private suspend fun getDownloadHistory() = dao.getDownloadHistory()
 
+    /** 第七轮重复下载检查：历史记录只读列表（调用方在 IO 线程）。 */
+    suspend fun getDownloadHistoryList(): List<DownloadedVideoInfo> = dao.getDownloadHistory()
+
     fun getTemplateFlow() = dao.getTemplateFlow()
 
     fun getCookiesFlow() = dao.getCookieProfileFlow()

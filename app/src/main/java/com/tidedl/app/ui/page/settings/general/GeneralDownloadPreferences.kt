@@ -18,6 +18,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.DoneAll
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.HistoryToggleOff
 import androidx.compose.material.icons.outlined.Image
@@ -92,6 +93,7 @@ import com.tidedl.app.util.NotificationUtil
 import com.tidedl.app.util.PLAYLIST
 import com.tidedl.app.util.PRIVATE_MODE
 import com.tidedl.app.util.PreferenceUtil
+import com.tidedl.app.util.QUICK_DOWNLOAD
 import com.tidedl.app.util.PreferenceUtil.getBoolean
 import com.tidedl.app.util.PreferenceUtil.getString
 import com.tidedl.app.util.PreferenceUtil.updateBoolean
@@ -271,6 +273,21 @@ fun GeneralDownloadPreferences(onNavigateBack: () -> Unit, navigateToTemplate: (
                         onClick = {
                             configureBeforeDownload = !configureBeforeDownload
                             PreferenceUtil.updateValue(CONFIGURE, configureBeforeDownload)
+                        },
+                    )
+                }
+
+                item {
+                    // 第七轮（借鉴 YTDLnis 快速下载）：默认快速下载开关。
+                    var quickDownload by remember { mutableStateOf(QUICK_DOWNLOAD.getBoolean()) }
+                    PreferenceSwitch(
+                        title = stringResource(id = R.string.tidedl_quick_download_setting),
+                        description = stringResource(id = R.string.tidedl_quick_download_setting_desc),
+                        icon = Icons.Outlined.FileDownload,
+                        isChecked = quickDownload,
+                        onClick = {
+                            quickDownload = !quickDownload
+                            PreferenceUtil.updateValue(QUICK_DOWNLOAD, quickDownload)
                         },
                     )
                 }

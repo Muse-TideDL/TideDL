@@ -23,7 +23,9 @@ import com.tidedl.app.util.DownloadUtil
 import com.tidedl.app.util.FileUtil
 import com.tidedl.app.util.NotificationUtil
 import com.tidedl.app.util.PreferenceUtil
+import com.tidedl.app.tidedl.FailedLinkStore
 import com.tidedl.app.util.VideoInfo
+import com.tidedl.core.router.LinkRouter
 import com.yausername.youtubedl_android.YoutubeDL
 import kotlin.collections.component1
 import kotlin.collections.component2
@@ -231,6 +233,23 @@ class DownloaderV2Impl(
     private val Task.notificationId: Int
         get() = id.hashCode()
 
+    /** 第七轮：失败链接保存，成功后清除（清洗在 FailedLinkStore 内）。 */
+    private fun recordFailed(task: Task, throwable: Throwable, source: String) {
+        runCatching {
+            FailedLinkStore.record(
+                url = task.url,
+                normalizedUrl = LinkRouter.route(task.url).normalizedUrl,
+                reason = throwable.message,
+                title = taskStateMap[task]?.viewState?.title,
+                source = source,
+            )
+        }.onFailure { Log.w(TAG, "保存失败链接失败：${task.url}", it) }
+    }
+
+    private fun clearFailed(task: Task) {
+        runCatching { FailedLinkStore.clearFor(LinkRouter.route(task.url).normalizedUrl) }
+    }
+
     /** Processes pending tasks, prioritizing downloads. */
     private fun doYourWork() {
         if (taskStateMap.countRunning() >= MAX_CONCURRENCY) return
@@ -282,6 +301,7 @@ class DownloaderV2Impl(
                         if (throwable is YoutubeDL.CanceledException) {
                             return@onFailure
                         }
+                        recordFailed(task, throwable, "fetch-info")
                         task.downloadState = Error(throwable = throwable, action = FetchInfo)
                         NotificationUtil.notifyError(
                             title = viewState.title,
@@ -325,6 +345,7 @@ class DownloaderV2Impl(
                         },
                     )
                     .onSuccess { pathList ->
+                        clearFailed(this@download)
                         downloadState = Completed(pathList.firstOrNull())
 
                         val text =
@@ -353,6 +374,7 @@ class DownloaderV2Impl(
                         if (throwable is YoutubeDL.CanceledException) {
                             return@onFailure
                         }
+                        recordFailed(this@download, throwable, "download")
                         downloadState = Error(throwable = throwable, action = Download)
                         NotificationUtil.notifyError(
                             title = viewState.title,

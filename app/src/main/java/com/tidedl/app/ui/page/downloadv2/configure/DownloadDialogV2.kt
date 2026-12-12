@@ -56,11 +56,13 @@ import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.FileDownload
+import androidx.compose.material.icons.outlined.FlashOn
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.NewLabel
 import androidx.compose.material.icons.outlined.SettingsSuggest
 import androidx.compose.material.icons.outlined.VideoFile
 import androidx.compose.material3.Button
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
@@ -154,6 +156,7 @@ import com.tidedl.app.util.DownloadUtil
 import com.tidedl.app.util.FORMAT_SELECTION
 import com.tidedl.app.util.PreferenceStrings
 import com.tidedl.app.util.PreferenceUtil
+import com.tidedl.app.util.QUICK_DOWNLOAD
 import com.tidedl.app.util.PreferenceUtil.getBoolean
 import com.tidedl.app.util.PreferenceUtil.updateBoolean
 import com.tidedl.app.util.PreferenceUtil.updateInt
@@ -207,6 +210,70 @@ data class Config(
     }
 }
 
+
+/** 第七轮重复下载提示：已下载/已在队列时先问，不无声重复下。 */
+@Composable
+fun DuplicatePromptDialog(
+    duplicatePrompt: DownloadDialogViewModel.DuplicatePrompt,
+    onActionPost: (Action) -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = { onActionPost(Action.DismissDuplicate) },
+        title = {
+            Text(
+                stringResource(
+                    if (duplicatePrompt.active) {
+                        R.string.tidedl_duplicate_active_title
+                    } else {
+                        R.string.tidedl_duplicate_title
+                    }
+                )
+            )
+        },
+        text = {
+            Column {
+                Text(
+                    stringResource(
+                        if (duplicatePrompt.active) {
+                            R.string.tidedl_duplicate_active_desc
+                        } else {
+                            R.string.tidedl_duplicate_completed_desc
+                        }
+                    )
+                )
+                val label = duplicatePrompt.title?.takeIf { it.isNotBlank() }
+                    ?: duplicatePrompt.url
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 8.dp),
+                )
+            }
+        },
+        confirmButton = {
+            Button(onClick = { onActionPost(Action.ConfirmDuplicate) }) {
+                Text(
+                    stringResource(
+                        if (duplicatePrompt.active) {
+                            R.string.tidedl_duplicate_keep_existing
+                        } else {
+                            R.string.tidedl_duplicate_download_anyway
+                        }
+                    )
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = { onActionPost(Action.DismissDuplicate) }) {
+                Text(stringResource(R.string.cancel))
+            }
+        },
+    )
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DownloadDialog(
@@ -217,6 +284,7 @@ fun DownloadDialog(
     onPreferencesUpdate: (DownloadUtil.DownloadPreferences) -> Unit,
     state: DownloadDialogViewModel.SheetState = InputUrl,
     onActionPost: (Action) -> Unit = {},
+    duplicatePrompt: DownloadDialogViewModel.DuplicatePrompt? = null,
 ) {
     var showVideoPresetDialog by remember { mutableStateOf(false) }
     var showAudioPresetDialog by remember { mutableStateOf(false) }
@@ -243,6 +311,10 @@ fun DownloadDialog(
             },
             onActionPost = onActionPost,
         )
+    }
+
+    if (duplicatePrompt != null) {
+        DuplicatePromptDialog(duplicatePrompt, onActionPost)
     }
 
     if (showVideoPresetDialog) {
@@ -868,6 +940,10 @@ private fun ConfigurePage(
         )
     }
     var useFormatSelection by remember(config) { mutableStateOf(config.useFormatSelection) }
+    // 第七轮快速下载：设置里开了默认快速时预选；每次可单次切换。
+    var quickSelected by remember(config, url) {
+        mutableStateOf(QUICK_DOWNLOAD.getBoolean() && !config.useFormatSelection)
+    }
     val canProceed = selectedType in config.typeEntries
 
     var showTemplateSelectionDialog by remember { mutableStateOf(false) }
@@ -904,20 +980,45 @@ private fun ConfigurePage(
                         text = stringResource(id = R.string.format_selection),
                         modifier = Modifier,
                     )
+                    if (selectedType != Playlist) {
+                        SingleChoiceItem(
+                            modifier = Modifier,
+                            title = stringResource(R.string.tidedl_quick_download),
+                            desc = stringResource(R.string.tidedl_quick_download_desc),
+                            icon = {
+                                Icon(
+                                    imageVector = Icons.Outlined.FlashOn,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            },
+                            selected = quickSelected,
+                            onClick = {
+                                quickSelected = true
+                                useFormatSelection = false
+                            },
+                        )
+                    }
                     Preset(
                         modifier = Modifier,
                         preference = preferences,
-                        selected = !useFormatSelection,
+                        selected = !useFormatSelection && !quickSelected,
                         downloadType = selectedType,
-                        onClick = { useFormatSelection = false },
-                        showEditIcon = !useFormatSelection && selectedType != Playlist && selectedType != Image,
+                        onClick = {
+                            useFormatSelection = false
+                            quickSelected = false
+                        },
+                        showEditIcon = !useFormatSelection && !quickSelected && selectedType != Playlist && selectedType != Image,
                         onEdit = { onPresetEdit(selectedType) },
                     )
                     Custom(
                         selected = useFormatSelection,
                         enabled = selectedType != Playlist,
                         downloadType = selectedType,
-                        onClick = { useFormatSelection = true },
+                        onClick = {
+                            useFormatSelection = true
+                            quickSelected = false
+                        },
                     )
                 } else {
                     if (showTemplateSelectionDialog) {
@@ -981,13 +1082,23 @@ private fun ConfigurePage(
                         downloadType = selectedType,
                     )
                 )
-                onActionPost(
-                    Action.DownloadWithPreset(
-                        urlList = listOf(url),
-                        preferences = preferences.copy(extractAudio = selectedType == Audio),
-                        imageOnly = selectedType == Image,
+                if (quickSelected && selectedType != Playlist) {
+                    onActionPost(
+                        Action.DownloadQuick(
+                            urlList = listOf(url),
+                            preferences = preferences.copy(extractAudio = selectedType == Audio),
+                            imageOnly = selectedType == Image,
+                        )
                     )
-                )
+                } else {
+                    onActionPost(
+                        Action.DownloadWithPreset(
+                            urlList = listOf(url),
+                            preferences = preferences.copy(extractAudio = selectedType == Audio),
+                            imageOnly = selectedType == Image,
+                        )
+                    )
+                }
             },
             onFetchInfo = {
                 onConfigSave(

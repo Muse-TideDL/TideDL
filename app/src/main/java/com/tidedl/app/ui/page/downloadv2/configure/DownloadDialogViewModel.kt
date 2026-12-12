@@ -9,6 +9,7 @@ import com.tidedl.app.R
 import com.tidedl.app.database.objects.CommandTemplate
 import com.tidedl.app.download.DownloaderV2
 import com.tidedl.app.download.Task
+import com.tidedl.app.tidedl.FailedLinkStore
 import com.tidedl.app.tidedl.TideDlBridge
 import com.tidedl.app.tidedl.TideDlSchedulerAdapter
 import com.tidedl.app.util.DownloadUtil
@@ -20,7 +21,11 @@ import com.tidedl.core.engine.SplitPlan
 import com.tidedl.core.image.ImageEntryPolicy
 import com.tidedl.core.router.RouteResult
 import com.tidedl.core.preview.PreviewModel
+import com.tidedl.core.queue.DownloadCandidate
 import com.tidedl.core.queue.DownloadTask
+import com.tidedl.core.queue.DuplicateDecision
+import com.tidedl.core.queue.QuickDownloadPolicy
+import com.tidedl.core.queue.QuickPlan
 import com.tidedl.core.router.MediaKind
 import com.yausername.youtubedl_android.YoutubeDL
 import kotlinx.coroutines.Dispatchers
@@ -107,7 +112,26 @@ class DownloadDialogViewModel(
             val preferences: DownloadUtil.DownloadPreferences,
             /** 用户明确选了「图片」下载类型：只下图片，不建视频任务。 */
             val imageOnly: Boolean = false,
+            /** 用户已在重复提示中确认「仍要下载」，跳过重复检查。 */
+            val forceDuplicate: Boolean = false,
         ) : Action
+
+        /**
+         * 快速下载（第七轮，借鉴 YTDLnis 设计思路）：跳过 probe 立即入队。
+         * 混合帖视频先入队、图片后台提取；纯图片/图集后台抽图后入队；
+         * 播放列表回落预设解析。详见 core QuickDownloadPolicy。
+         */
+        data class DownloadQuick(
+            val urlList: List<String>,
+            val preferences: DownloadUtil.DownloadPreferences,
+            val imageOnly: Boolean = false,
+            val forceDuplicate: Boolean = false,
+        ) : Action
+
+        /** 重复提示：用户确认仍要下载 / 保留现有。 */
+        data object ConfirmDuplicate : Action
+
+        data object DismissDuplicate : Action
 
         data class RunCommand(
             val url: String,
@@ -130,6 +154,17 @@ class DownloadDialogViewModel(
         data object DownloadSelectedImages : Action
     }
 
+    /** 重复下载提示（第七轮）：pending 为确认后要执行的入队动作。 */
+    data class DuplicatePrompt(
+        val url: String,
+        val title: String?,
+        val active: Boolean,
+        val pendingAction: Action,
+    )
+
+    private val mDuplicatePromptFlow = MutableStateFlow<DuplicatePrompt?>(null)
+    val duplicatePromptFlow = mDuplicatePromptFlow.asStateFlow()
+
     private val mSelectionStateFlow: MutableStateFlow<SelectionState> =
         MutableStateFlow(SelectionState.Idle)
     private val mSheetStateFlow: MutableStateFlow<SheetState> =
@@ -149,7 +184,12 @@ class DownloadDialogViewModel(
                 is Action.ProceedWithURLs -> proceedWithUrls(this)
                 is Action.FetchFormats -> fetchFormat(this)
                 is Action.FetchPlaylist -> fetchPlaylist(this)
-                is Action.DownloadWithPreset -> downloadWithPreset(urlList, preferences, imageOnly)
+                is Action.DownloadWithPreset ->
+                    downloadWithPreset(urlList, preferences, imageOnly, forceDuplicate)
+                is Action.DownloadQuick ->
+                    downloadQuick(urlList, preferences, imageOnly, forceDuplicate)
+                Action.ConfirmDuplicate -> confirmDuplicate()
+                Action.DismissDuplicate -> mDuplicatePromptFlow.update { null }
                 is Action.RunCommand -> runCommand(url, template, preferences)
                 is Action.ToggleImageSelection -> updatePreviewModel { it.toggleImage(index) }
                 Action.SelectAllImages -> updatePreviewModel { it.selectAllImages() }
@@ -326,6 +366,11 @@ class DownloadDialogViewModel(
                     }
                     .onFailure { th ->
                         val fallback = imageFallbackSelection(url, preferences)
+                        if (fallback == null) {
+                            recordFailedLink(
+                                url, tideDlBridge.route(url), th.message, "fetch-playlist",
+                            )
+                        }
                         withContext(Dispatchers.Main) {
                             if (fallback != null) {
                                 mSelectionStateFlow.update { fallback }
@@ -402,6 +447,11 @@ class DownloadDialogViewModel(
                     .onFailure { th ->
                         // 纯图片帖 probe 失败不再是断头路：先试图片提取兜底。
                         val fallback = imageFallbackSelection(url, preferences)
+                        if (fallback == null) {
+                            recordFailedLink(
+                                url, tideDlBridge.route(url), th.message, "fetch-format",
+                            )
+                        }
                         withContext(Dispatchers.Main) {
                             if (fallback != null) {
                                 mSelectionStateFlow.update { fallback }
@@ -481,10 +531,303 @@ class DownloadDialogViewModel(
         hideDialog()
     }
 
+
+    // ------------------------------------------------------------------
+    // 第七轮：重复检查 / 失败保存 / 快速下载
+    // ------------------------------------------------------------------
+
+    private fun candidateFor(
+        route: RouteResult,
+        preferences: DownloadUtil.DownloadPreferences,
+        imageOnly: Boolean,
+    ): DownloadCandidate {
+        val imageTask = imageOnly || route.kind == MediaKind.GALLERY
+        return DownloadCandidate(
+            normalizedUrl = route.normalizedUrl,
+            siteId = route.site?.id,
+            postId = route.postId,
+            engine = if (imageTask) EngineId.NATIVE_IMAGE else EngineId.YTDLP,
+            type = when {
+                imageTask -> MediaKind.GALLERY
+                preferences.extractAudio -> MediaKind.AUDIO
+                else -> route.kind
+            },
+            selectedFormatId = preferences.formatIdString.ifBlank { null },
+        )
+    }
+
+    /**
+     * 入队前重复检查。命中时设置提示并返回 true（调用方跳过本链接，
+     * 等用户确认）；无调度器/检查失败时放行（不因检查本身阻塞下载，
+     * 适配器入队去重仍兜底）。
+     */
+    private suspend fun promptIfDuplicate(
+        url: String,
+        route: RouteResult,
+        preferences: DownloadUtil.DownloadPreferences,
+        imageOnly: Boolean,
+        pendingAction: Action,
+    ): Boolean {
+        val adapter = schedulerAdapter ?: return false
+        val (decision, match) = runCatching {
+            adapter.duplicateCheck(candidateFor(route, preferences, imageOnly))
+        }.getOrElse {
+            Log.w(TAG, "重复检查失败，放行：$url", it)
+            return false
+        }
+        if (decision == DuplicateDecision.ALLOW) return false
+        mDuplicatePromptFlow.update {
+            DuplicatePrompt(
+                url = url,
+                title = match?.title,
+                active = decision == DuplicateDecision.PROMPT_ACTIVE,
+                pendingAction = pendingAction,
+            )
+        }
+        return true
+    }
+
+    private fun confirmDuplicate() {
+        val prompt = mDuplicatePromptFlow.value ?: return
+        mDuplicatePromptFlow.update { null }
+        if (prompt.active) {
+            // 已在队列：保留现有任务，不重复入队。
+            viewModelScope.launch(Dispatchers.Main) {
+                App.context.makeToast(R.string.tidedl_duplicate_keep_existing)
+            }
+            return
+        }
+        when (val pending = prompt.pendingAction) {
+            is Action.DownloadWithPreset ->
+                downloadWithPreset(
+                    pending.urlList, pending.preferences, pending.imageOnly,
+                    forceDuplicate = true,
+                )
+            is Action.DownloadQuick ->
+                downloadQuick(
+                    pending.urlList, pending.preferences, pending.imageOnly,
+                    forceDuplicate = true,
+                )
+            else -> postAction(pending)
+        }
+    }
+
+    /** 失败链接保存（清洗与去重在 FailedLinkStore/core 内完成）。 */
+    private fun recordFailedLink(
+        url: String,
+        route: RouteResult,
+        reason: String?,
+        source: String,
+        title: String? = null,
+    ) {
+        runCatching {
+            FailedLinkStore.record(
+                url = url,
+                normalizedUrl = route.normalizedUrl,
+                reason = reason,
+                title = title,
+                source = source,
+            )
+        }.onFailure { Log.w(TAG, "保存失败链接失败：$url", it) }
+    }
+
+    /**
+     * 快速下载：不等 probe，点击即入队。
+     * - 视频/音频/未知站：立即以 Idle 入队，fetchInfo 在任务内后台跑，
+     *   失败会进失败链接列表并通知，错误可定位到任务卡与失败列表。
+     * - 混合帖：视频立即入队，图片后台 probe 提取后同组入队，不静默丢图；
+     *   后台提取失败则保存失败链接并 toast 明示。
+     * - 纯图片/图集：后台抽图后入队（点击当下 toast 说明），不建注定
+     *   失败的视频任务；直链图片直接下原图。
+     * - 播放列表：回落预设解析（快速模式不猜播放列表结构）。
+     * - 延期图集：如实提示并保存链接，不建任务。
+     */
+    private fun downloadQuick(
+        urlList: List<String>,
+        preferences: DownloadUtil.DownloadPreferences,
+        imageOnly: Boolean = false,
+        forceDuplicate: Boolean = false,
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            urlList.forEach { url ->
+                val route = tideDlBridge.route(url)
+                val hint = tideDlBridge.imageHint(route).hint
+                val deferred = tideDlBridge.deferredNotice(route) != null
+                val plan = QuickDownloadPolicy.plan(
+                    kind = route.kind,
+                    imageOnly = imageOnly,
+                    isDirectImage = hint == ImageEntryPolicy.Hint.DIRECT_IMAGE,
+                    isDeferredGallery = deferred,
+                )
+                if (!forceDuplicate && promptIfDuplicate(
+                        url, route, preferences, imageOnly,
+                        Action.DownloadQuick(listOf(url), preferences, imageOnly),
+                    )
+                ) {
+                    return@forEach
+                }
+                if (forceDuplicate) {
+                    schedulerAdapter?.clearCompletedDuplicates(
+                        candidateFor(route, preferences, imageOnly)
+                    )
+                }
+                when (plan) {
+                    QuickPlan.DEFERRED_NOTICE -> {
+                        val notice = tideDlBridge.deferredNotice(route)
+                        if (notice != null) {
+                            toastOnMain(
+                                App.context.getString(
+                                    R.string.tidedl_detected_deferred,
+                                    notice.siteDisplayName,
+                                )
+                            )
+                        }
+                        recordFailedLink(url, route, "deferred gallery (M2)", "quick")
+                    }
+                    QuickPlan.FALLBACK_PRESET -> {
+                        downloadWithPreset(
+                            listOf(url), preferences, imageOnly,
+                            forceDuplicate = true,
+                        )
+                    }
+                    QuickPlan.DIRECT_IMAGE -> {
+                        val selection = imageFallbackSelection(url, preferences)
+                        val subtask = selection?.splitPlan?.subtasks
+                            ?.firstOrNull { it.engine == EngineId.NATIVE_IMAGE }
+                        val adapter = schedulerAdapter
+                        if (adapter != null && selection != null && subtask != null &&
+                            enqueueImageSubtask(adapter, selection, subtask)
+                        ) {
+                            FailedLinkStore.clearFor(route.normalizedUrl)
+                            toastOnMain(R.string.tidedl_quick_queued)
+                        } else {
+                            recordFailedLink(url, route, "no images found", "quick")
+                            toastOnMain(R.string.tidedl_no_images_found)
+                        }
+                    }
+                    QuickPlan.BACKGROUND_IMAGE_EXTRACTION -> {
+                        toastOnMain(R.string.tidedl_quick_image_background)
+                        launch(Dispatchers.IO) {
+                            val (selection, probeFailed) = resolvePresetSelection(
+                                url, route, preferences, null,
+                            )
+                            val subtask = selection?.splitPlan?.subtasks
+                                ?.firstOrNull { it.engine == EngineId.NATIVE_IMAGE }
+                            val adapter = schedulerAdapter
+                            if (!probeFailed && adapter != null && selection != null &&
+                                subtask != null &&
+                                enqueueImageSubtask(adapter, selection, subtask)
+                            ) {
+                                FailedLinkStore.clearFor(route.normalizedUrl)
+                            } else {
+                                recordFailedLink(
+                                    url, route, "image extraction failed", "quick-images",
+                                )
+                                toastOnMain(R.string.tidedl_failed_saved)
+                            }
+                        }
+                    }
+                    QuickPlan.ENQUEUE_VIDEO,
+                    QuickPlan.ENQUEUE_VIDEO_WITH_BACKGROUND_IMAGES -> {
+                        if (deferred && route.kind == MediaKind.MIXED_POST) {
+                            // 延期混合帖：视频照下，图片延期明示。
+                            val notice = tideDlBridge.deferredNotice(route)
+                            if (notice != null) {
+                                toastOnMain(
+                                    App.context.getString(
+                                        R.string.tidedl_detected_deferred,
+                                        notice.siteDisplayName,
+                                    )
+                                )
+                            }
+                        }
+                        val enqueued = enqueueQuickVideo(url, route, preferences)
+                        if (enqueued) {
+                            FailedLinkStore.clearFor(route.normalizedUrl)
+                            toastOnMain(
+                                if (plan == QuickPlan.ENQUEUE_VIDEO_WITH_BACKGROUND_IMAGES) {
+                                    R.string.tidedl_quick_images_background
+                                } else {
+                                    R.string.tidedl_quick_queued
+                                }
+                            )
+                        } else {
+                            recordFailedLink(url, route, "enqueue failed", "quick")
+                            toastOnMain(R.string.tidedl_enqueue_failed)
+                        }
+                        if (enqueued &&
+                            plan == QuickPlan.ENQUEUE_VIDEO_WITH_BACKGROUND_IMAGES
+                        ) {
+                            launch(Dispatchers.IO) {
+                                val (selection, probeFailed) = resolvePresetSelection(
+                                    url, route, preferences, null,
+                                )
+                                val subtask = selection?.splitPlan?.subtasks
+                                    ?.firstOrNull { it.engine == EngineId.NATIVE_IMAGE }
+                                val adapter = schedulerAdapter
+                                val ok = !probeFailed && adapter != null &&
+                                    selection != null && subtask != null &&
+                                    enqueueImageSubtask(adapter, selection, subtask)
+                                if (!ok) {
+                                    recordFailedLink(
+                                        url, route,
+                                        "background image extraction failed",
+                                        "quick-images",
+                                    )
+                                    toastOnMain(R.string.tidedl_images_probe_failed)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        hideDialog()
+    }
+
+    /** 快速视频入队：Idle 状态进调度器，fetchInfo 在任务内后台完成。 */
+    private suspend fun enqueueQuickVideo(
+        url: String,
+        route: RouteResult,
+        preferences: DownloadUtil.DownloadPreferences,
+    ): Boolean {
+        val sealTask = Task(url = url, preferences = preferences)
+        val sealState = com.tidedl.app.download.Task.State(
+            com.tidedl.app.download.Task.DownloadState.Idle,
+            null,
+            com.tidedl.app.download.Task.ViewState(url = url, title = url),
+        )
+        val adapter = schedulerAdapter
+        if (adapter == null) {
+            return runCatching { downloader.enqueue(sealTask) }.isSuccess
+        }
+        val task = adapter.buildDownloadTask(
+            route = route,
+            extractAudio = preferences.extractAudio,
+            selectedFormatId = preferences.formatIdString.ifBlank { null },
+            title = null,
+            author = null,
+            thumbnailUrl = null,
+            postId = route.postId,
+            hasInfo = false,
+        )
+        var enqueued = false
+        adapter.enqueuePair(
+            task,
+            com.tidedl.app.download.TaskFactory.TaskWithState(sealTask, sealState),
+        ).onSuccess { enqueued = true }
+            .onFailure {
+                Log.w(TAG, "快速下载入队失败，回落 V2 直连：$url", it)
+                enqueued = runCatching { downloader.enqueue(sealTask) }.isSuccess
+            }
+        return enqueued
+    }
+
     private fun downloadWithPreset(
         urlList: List<String>,
         preferences: DownloadUtil.DownloadPreferences,
         imageOnly: Boolean = false,
+        forceDuplicate: Boolean = false,
     ) {
         val existingSelection = mSelectionStateFlow.value as? SelectionState.FormatSelection
         val clickedAt = SystemClock.elapsedRealtime()
@@ -511,6 +854,20 @@ class DownloadDialogViewModel(
         viewModelScope.launch(Dispatchers.IO) {
             urlList.forEach { url ->
                 val route = tideDlBridge.route(url)
+                // 第七轮重复检查：已下载/已在队列先提示，不无声重复下；
+                // 不同格式/音频版/图片版不互拦（口径见 core DuplicatePolicy）。
+                if (!forceDuplicate && promptIfDuplicate(
+                        url, route, preferences, imageOnly,
+                        Action.DownloadWithPreset(listOf(url), preferences, imageOnly),
+                    )
+                ) {
+                    return@forEach
+                }
+                if (forceDuplicate) {
+                    schedulerAdapter?.clearCompletedDuplicates(
+                        candidateFor(route, preferences, imageOnly)
+                    )
+                }
                 runCatching {
                     tideDlBridge.checkEnqueueArgs(
                         sourceUrl = route.normalizedUrl,
@@ -566,9 +923,15 @@ class DownloadDialogViewModel(
                 ) {
                     if (adapter != null && imageSubtask != null && selection != null) {
                         val ok = enqueueImageSubtask(adapter, selection, imageSubtask)
-                        if (!ok) toastOnMain(R.string.tidedl_no_images_found)
+                        if (ok) {
+                            FailedLinkStore.clearFor(route.normalizedUrl)
+                        } else {
+                            recordFailedLink(url, route, "image enqueue failed", "preset")
+                            toastOnMain(R.string.tidedl_no_images_found)
+                        }
                     } else {
                         Log.w(TAG, "图片任务无调度器或无图片：$url plan=$plan")
+                        recordFailedLink(url, route, "no images found", "preset")
                         toastOnMain(R.string.tidedl_no_images_found)
                     }
                     return@forEach
@@ -576,6 +939,7 @@ class DownloadDialogViewModel(
 
                 // 混合帖图片识别失败：视频照下，但明示图片没下、去哪重试。
                 if (probeFailed && route.kind == MediaKind.MIXED_POST) {
+                    recordFailedLink(url, route, "image probe failed", "preset-images")
                     toastOnMain(R.string.tidedl_images_probe_failed)
                 }
 
@@ -625,7 +989,12 @@ class DownloadDialogViewModel(
                             .onSuccess { enqueued = true }
                             .onFailure { e -> Log.e(TAG, "V2 直连入队也失败：$url", e) }
                     }
-                    if (!enqueued) toastOnMain(R.string.tidedl_enqueue_failed)
+                    if (!enqueued) {
+                        recordFailedLink(url, route, "enqueue failed", "preset")
+                        toastOnMain(R.string.tidedl_enqueue_failed)
+                    } else {
+                        FailedLinkStore.clearFor(route.normalizedUrl)
+                    }
                     Log.i(
                         DownloadUtil.PERF_TAG,
                         "preset click->enqueue url=$url took " +

@@ -11,6 +11,7 @@ import com.tidedl.core.naming.NamingTemplateTest
 import com.tidedl.core.preview.PreviewModelTest
 import com.tidedl.core.probe.ProbeCacheTest
 import com.tidedl.core.queue.BackupMigrationTest
+import com.tidedl.core.queue.DownloadGuardsTest
 import com.tidedl.core.queue.BackupRestoreGateTest
 import com.tidedl.core.queue.RoomSchemaTest
 import com.tidedl.core.queue.StateMappingTest
@@ -46,6 +47,7 @@ fun main() {
         ImageDownloaderTest.runAll(),
         ImageEntryPolicyTest.runAll(),
         ProbeCacheTest.runAll(),
+        DownloadGuardsTest.runAll(),
     )
     var totalPassed = 0
     var totalFailed = 0

@@ -40,9 +40,16 @@ import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Menu
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Waves
 import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
@@ -104,7 +111,9 @@ import com.tidedl.app.download.Task.DownloadState.FetchingInfo
 import com.tidedl.app.download.Task.DownloadState.Idle
 import com.tidedl.app.download.Task.DownloadState.ReadyWithInfo
 import com.tidedl.app.download.Task.DownloadState.Running
+import com.tidedl.app.tidedl.FailedLinkStore
 import com.tidedl.app.tidedl.TideDlSchedulerAdapter
+import com.tidedl.core.queue.FailedLinkRecord
 import com.tidedl.app.ui.common.HapticFeedback.slightHapticFeedback
 import com.tidedl.app.ui.common.LocalDarkTheme
 import com.tidedl.app.ui.common.LocalFixedColorRoles
@@ -116,6 +125,7 @@ import com.tidedl.app.ui.component.SelectionGroupRow
 import com.tidedl.app.ui.page.downloadv2.configure.DownloadDialogViewModel.Action
 import com.tidedl.app.ui.page.downloadv2.configure.Config
 import com.tidedl.app.ui.page.downloadv2.configure.DownloadDialog
+import com.tidedl.app.ui.page.downloadv2.configure.DuplicatePromptDialog
 import com.tidedl.app.ui.page.downloadv2.configure.DownloadDialogViewModel
 import com.tidedl.app.ui.page.downloadv2.configure.FormatPage
 import com.tidedl.app.ui.page.downloadv2.configure.PlaylistSelectionPage
@@ -216,9 +226,26 @@ fun DownloadPageV2(
     val clipboardManager = LocalClipboardManager.current
     val uriHandler = LocalUriHandler.current
 
+    val failedLinks by FailedLinkStore.linksFlow.collectAsStateWithLifecycle()
+    var preferencesForRetry by remember {
+        mutableStateOf(DownloadUtil.DownloadPreferences.createFromPreferences())
+    }
     DownloadPageImplV2(
         modifier = modifier,
         taskDownloadStateMap = downloader.getTaskStateMap(),
+        failedLinks = failedLinks,
+        onFailedRetry = { record ->
+            dialogViewModel.postAction(
+                Action.DownloadWithPreset(
+                    urlList = listOf(record.url),
+                    preferences = preferencesForRetry,
+                )
+            )
+        },
+        onFailedConfigure = { record ->
+            dialogViewModel.postAction(Action.ShowSheet(listOf(record.url)))
+        },
+        onFailedDelete = { record -> FailedLinkStore.remove(record.normalizedUrl) },
         downloadCallback = {
             view.slightHapticFeedback()
             dialogViewModel.postAction(Action.ShowSheet())
@@ -339,6 +366,10 @@ fun DownloadPageV2(
             onActionPost = { dialogViewModel.postAction(it) },
         )
     }
+    val duplicatePrompt by dialogViewModel.duplicatePromptFlow.collectAsStateWithLifecycle()
+    if (duplicatePrompt != null) {
+        DuplicatePromptDialog(duplicatePrompt!!) { dialogViewModel.postAction(it) }
+    }
     when (selectionState) {
         is DownloadDialogViewModel.SelectionState.FormatSelection ->
             FormatPage(
@@ -379,6 +410,10 @@ fun DownloadPageImplV2(
     taskDownloadStateMap: SnapshotStateMap<Task, Task.State>,
     downloadCallback: () -> Unit = {},
     onMenuOpen: (() -> Unit) = {},
+    failedLinks: List<FailedLinkRecord> = emptyList(),
+    onFailedRetry: (FailedLinkRecord) -> Unit = {},
+    onFailedConfigure: (FailedLinkRecord) -> Unit = {},
+    onFailedDelete: (FailedLinkRecord) -> Unit = {},
     onActionPost: (Task, UiAction) -> Unit,
 ) {
     var activeFilter by remember { mutableStateOf(Filter.All) }
@@ -494,6 +529,16 @@ fun DownloadPageImplV2(
                             PaddingValues(start = 20.dp, end = 20.dp, bottom = 80.dp),
                     horizontalArrangement = Arrangement.spacedBy(24.dp),
                 ) {
+                    if (failedLinks.isNotEmpty() && activeFilter == Filter.All) {
+                        item(span = { GridItemSpan(maxLineSpan) }) {
+                            FailedLinksSection(
+                                failedLinks = failedLinks,
+                                onRetry = onFailedRetry,
+                                onConfigure = onFailedConfigure,
+                                onDelete = onFailedDelete,
+                            )
+                        }
+                    }
                     if (filteredMap.isNotEmpty()) {
                         item(span = { GridItemSpan(maxLineSpan) }) {
                             val videoCount =
@@ -590,6 +635,92 @@ fun DownloadPageImplV2(
                 },
                 onActionPost = onActionPost,
             )
+        }
+    }
+}
+
+
+/**
+ * 失败链接区（第七轮）：解析/下载失败的链接保留在这里，可一键重试、
+ * 打开配置、复制或删除。只存链接与原因摘要，不含 Cookie 等敏感信息。
+ */
+@Composable
+private fun FailedLinksSection(
+    failedLinks: List<FailedLinkRecord>,
+    onRetry: (FailedLinkRecord) -> Unit,
+    onConfigure: (FailedLinkRecord) -> Unit,
+    onDelete: (FailedLinkRecord) -> Unit,
+) {
+    val clipboardManager = LocalClipboardManager.current
+    val context = LocalContext.current
+    Column(modifier = Modifier.fillMaxWidth().padding(bottom = 20.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+                imageVector = Icons.Outlined.ErrorOutline,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.error,
+                modifier = Modifier.size(20.dp),
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = stringResource(R.string.tidedl_failed_links),
+                style = MaterialTheme.typography.titleMedium,
+            )
+        }
+        Text(
+            text = stringResource(R.string.tidedl_failed_links_desc, failedLinks.size),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 4.dp, bottom = 12.dp),
+        )
+        failedLinks.forEach { record ->
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
+            ) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Text(
+                        text = record.title?.takeIf { it.isNotBlank() } ?: record.url,
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 2,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    )
+                    if (record.reason.isNotBlank()) {
+                        Text(
+                            text = record.reason,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(top = 4.dp),
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.padding(top = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Button(onClick = { onRetry(record) }) {
+                            Icon(Icons.Outlined.Refresh, null, Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(R.string.tidedl_failed_retry))
+                        }
+                        OutlinedButton(onClick = { onConfigure(record) }) {
+                            Text(stringResource(R.string.tidedl_open_configure))
+                        }
+                        IconButton(onClick = {
+                            clipboardManager.setText(AnnotatedString(record.url))
+                            context.makeToast(R.string.link_copied)
+                        }) {
+                            Icon(Icons.Outlined.ContentCopy, stringResource(R.string.copy_link))
+                        }
+                        IconButton(onClick = { onDelete(record) }) {
+                            Icon(Icons.Outlined.Delete, stringResource(R.string.delete))
+                        }
+                    }
+                }
+            }
         }
     }
 }

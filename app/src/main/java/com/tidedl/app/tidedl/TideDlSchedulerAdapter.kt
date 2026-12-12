@@ -21,6 +21,11 @@ import com.tidedl.core.queue.StateMapping
 import com.tidedl.core.queue.TaskIdMap
 import com.tidedl.core.queue.TaskStatus
 import com.tidedl.core.queue.TaskStore
+import com.tidedl.core.queue.DownloadCandidate
+import com.tidedl.core.queue.DuplicateDecision
+import com.tidedl.core.queue.DuplicatePolicy
+import com.tidedl.core.queue.ExistingDownload
+import com.tidedl.core.router.LinkRouter
 import com.tidedl.app.tidedl.db.toDownloadTask
 import com.tidedl.core.image.NativeImageExtractor.ImageDownloadRequest
 import com.tidedl.core.router.MediaKind
@@ -187,6 +192,74 @@ class TideDlSchedulerAdapter(
         }
     }
 
+    /**
+     * 第七轮重复下载检查（借鉴 YTDLnis 设计思路）：入队前按归一化链接 /
+     * 站点+帖子 ID 查 Room 任务与下载历史，判定口径见 core DuplicatePolicy
+     *（不同引擎、音频/视频、不同格式不互拦；失败/取消不拦）。
+     * 返回判定与触发判定的已有记录（供 UI 显示标题）。
+     */
+    suspend fun duplicateCheck(
+        candidate: DownloadCandidate,
+    ): Pair<DuplicateDecision, ExistingDownload?> = onIo {
+        val existing = mutableListOf<ExistingDownload>()
+        taskStore.getAll().forEach { task ->
+            existing += ExistingDownload(
+                normalizedUrl = task.normalizedUrl,
+                siteId = task.siteId,
+                postId = task.postId,
+                engine = task.engine,
+                type = task.type,
+                selectedFormatId = task.selectedFormatId,
+                status = task.status,
+                title = task.title,
+            )
+        }
+        // 历史库（已完成文件）：videoUrl 归一化后参与匹配；历史无格式信息，
+        // selectedFormatId 为空按预设同格式处理（判定口径见 core）。
+        runCatching {
+            com.tidedl.app.util.DatabaseUtil.getDownloadHistoryList().forEach { info ->
+                val route = LinkRouter.route(info.videoUrl)
+                existing += ExistingDownload(
+                    normalizedUrl = route.normalizedUrl,
+                    siteId = route.site?.id,
+                    postId = route.postId,
+                    engine = EngineId.YTDLP,
+                    type = MediaKind.VIDEO,
+                    selectedFormatId = null,
+                    status = TaskStatus.COMPLETED,
+                    title = info.videoTitle,
+                )
+            }
+        }.onFailure { Log.w(TAG, "读取下载历史做重复检查失败，仅查任务表", it) }
+        val decision = DuplicatePolicy.decide(candidate, existing)
+        val match = if (decision == DuplicateDecision.ALLOW) {
+            null
+        } else {
+            DuplicatePolicy.findMatch(candidate, existing)
+        }
+        decision to match
+    }
+
+    /**
+     * 用户确认「仍要下载」后，清掉同链接已完成任务行，避免 Room 唯一索引
+     * (normalizedUrl, engine, selectedFormatId) 把新任务 REPLACE 掉旧行
+     * 造成映射孤儿。历史文件记录保留不动。
+     */
+    suspend fun clearCompletedDuplicates(candidate: DownloadCandidate) = onIo {
+        taskStore.getAll()
+            .filter { task ->
+                task.status == TaskStatus.COMPLETED &&
+                    task.engine == candidate.engine &&
+                    (task.normalizedUrl == candidate.normalizedUrl ||
+                        (candidate.siteId != null && candidate.postId != null &&
+                            task.siteId == candidate.siteId && task.postId == candidate.postId))
+            }
+            .forEach { task ->
+                idMap.lookupSealId(task.id)?.let { idMap.removeBySealId(it) }
+                taskStore.deleteById(task.id)
+            }
+    }
+
     /** 应用层去重预查（RoomSchema 缺口的兜底：NULL formatId / 无 outputDir 维度）。 */
     private fun findNonTerminal(normalizedUrl: String, engine: EngineId): DownloadTask? {
         return taskDao.findNonTerminalByUrl(normalizedUrl, engine.name)
@@ -265,6 +338,10 @@ class TideDlSchedulerAdapter(
             val requests = pendingImageRequests.remove(task.id)
                 ?: runner.rebuildRequests(task)
             if (requests.isNullOrEmpty()) {
+                FailedLinkStore.record(
+                    task.sourceUrl, task.normalizedUrl,
+                    "image list lost", task.title, "image",
+                )
                 Log.w(TAG, "图片任务无请求列表，重建失败：${task.id}")
                 scheduler.onTaskFinished(
                     task.id,
@@ -304,10 +381,16 @@ class TideDlSchedulerAdapter(
                     }
                 }
                 result.allSucceeded -> {
+                    FailedLinkStore.clearFor(task.normalizedUrl)
                     runner.completeToLibrary(task, result)
                     scheduler.onTaskFinished(task.id, result.outputDir, null, null)
                 }
                 else -> {
+                    FailedLinkStore.record(
+                        task.sourceUrl, task.normalizedUrl,
+                        "images ${result.completedCount} ok, ${result.failedCount} failed",
+                        task.title, "image",
+                    )
                     scheduler.onTaskFinished(
                         task.id,
                         null,

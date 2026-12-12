@@ -476,4 +476,24 @@
     <string name="tidedl_empty_hint">Paste a video, audio or image link to start your first download</string>
     <string name="tidedl_select_none">Select none</string>
     <string name="tidedl_task_action_failed">Action failed, please try again</string>
+    <string name="tidedl_quick_download">Quick download</string>
+    <string name="tidedl_quick_download_desc">Skip resolving and queue immediately with preset format; images are extracted in the background</string>
+    <string name="tidedl_quick_download_setting">Quick download by default</string>
+    <string name="tidedl_quick_download_setting_desc">Configure dialog defaults to quick download (no resolving wait). You can still switch per download</string>
+    <string name="tidedl_quick_queued">Queued — download will start right away</string>
+    <string name="tidedl_quick_images_background">Video queued; images will be extracted in the background</string>
+    <string name="tidedl_quick_image_background">Extracting images in the background…</string>
+    <string name="tidedl_share_card_title">Download this link</string>
+    <string name="tidedl_open_configure">Open options</string>
+    <string name="tidedl_preset_download">Preset download</string>
+    <string name="tidedl_failed_links">Failed links</string>
+    <string name="tidedl_failed_links_desc">%1$d link(s) failed — retry anytime, links are kept here</string>
+    <string name="tidedl_failed_retry">Retry</string>
+    <string name="tidedl_failed_saved">Link saved to Failed links for retry</string>
+    <string name="tidedl_duplicate_title">Already downloaded</string>
+    <string name="tidedl_duplicate_active_title">Already in queue</string>
+    <string name="tidedl_duplicate_completed_desc">This link was already downloaded. Download it again?</string>
+    <string name="tidedl_duplicate_active_desc">This link is already queued or downloading. Keep the existing task?</string>
+    <string name="tidedl_duplicate_download_anyway">Download again</string>
+    <string name="tidedl_duplicate_keep_existing">Keep existing</string>
 </resources>
