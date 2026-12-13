@@ -59,11 +59,14 @@ android {
         applicationId = "com.tidedl.app"
         minSdk = 24
         targetSdk = 35
-        versionCode = 1_000_210
+        versionCode = 1_000_220
         check(versionCode == currentVersionCode)
 
         versionName = baseVersionName
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        // TideDL slim: ship en + Simplified/Traditional Chinese strings only.
+        // Other locales fall back to English (see SLIM_REPORT.md).
+        resourceConfigurations += listOf("en", "zh-rCN", "zh-rTW")
         vectorDrawables { useSupportLibrary = true }
 
         if (splitApks) {
@@ -117,6 +120,17 @@ android {
             }
         }
         debug {
+            // TideDL slim (alpha.12): R8 shrink the debug deliverable too.
+            // Package name/suffix and fixed signing stay unchanged so it
+            // overlay-installs over alpha.11. -dontobfuscate is kept in
+            // proguard-rules.pro, so stored class names (WorkManager, Room)
+            // remain stable; this only removes unused code/resources.
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
             signingConfig = signingConfigs.getByName("tidedlDebug")
             applicationIdSuffix = ".debug"
             versionNameSuffix = "-debug"
@@ -210,5 +224,4 @@ dependencies {
     testImplementation(libs.androidx.test.core)
     androidTestImplementation(libs.androidx.test.ext)
     androidTestImplementation(libs.androidx.test.espresso.core)
-    implementation(libs.androidx.compose.ui.tooling)
 }

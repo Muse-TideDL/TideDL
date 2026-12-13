@@ -66,3 +66,17 @@
 #-keepnames class <1>$$serializer { # -keepnames suffices; class is kept when serializer() is kept.
 #    static <1>$$serializer INSTANCE;
 #}
+# TideDL slim (alpha.12) keeps for R8-shrunk debug builds.
+# WorkManager instantiates workers by class name (also persisted in its DB).
+-keep class com.tidedl.app.tidedl.ScheduledDownloadWorker { *; }
+-keep class com.tidedl.app.tidedl.SubscriptionWorker { *; }
+-keep class * extends androidx.work.ListenableWorker { *; }
+# Room generated implementations are looked up reflectively.
+-keep class * extends androidx.room.RoomDatabase { *; }
+-keep class **_Impl { *; }
+# MMKV / youtubedl-android JNI entry points.
+-keep class com.tencent.mmkv.** { *; }
+-keep class com.yausername.** { *; }
+# Koin definitions and kotlinx.serialization are covered by consumer rules
+# plus the serializer keeps above; keep annotations for reflection.
+-keepattributes RuntimeVisibleAnnotations,AnnotationDefault,Signature,InnerClasses,EnclosingMethod
