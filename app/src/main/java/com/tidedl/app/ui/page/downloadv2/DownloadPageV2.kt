@@ -45,7 +45,6 @@ import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Waves
-import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material3.Button
@@ -101,7 +100,6 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -586,6 +584,16 @@ fun DownloadPageImplV2(
         var headerOffset by remember { mutableFloatStateOf(spacerHeight) }
         var isGridView by rememberSaveable { mutableStateOf(true) }
 
+        // 第十三轮：队列区条目上提作用域，空状态判定要避开它与失败区。
+        val queueItems = queueSnapshot.filter { item ->
+            item.task.status in listOf(
+                TaskStatus.QUEUED, TaskStatus.PAUSED,
+                TaskStatus.FAILED, TaskStatus.DOWNLOADING,
+            ) && (item.task.engine == EngineId.NATIVE_IMAGE ||
+                item.sealId == null ||
+                taskDownloadStateMap.keys.none { it.id == item.sealId })
+        }
+
         Column(
             modifier =
                 Modifier.fillMaxSize()
@@ -670,14 +678,6 @@ fun DownloadPageImplV2(
                     // 第九轮排队/图片任务区：V2 列表里没有卡片的任务
                     // （排队未启动、图片任务）在这里暂停/继续/删除，
                     // 与卡片同一套状态口径（QueueActionPolicy）。
-                    val queueItems = queueSnapshot.filter { item ->
-                        item.task.status in listOf(
-                            TaskStatus.QUEUED, TaskStatus.PAUSED,
-                            TaskStatus.FAILED, TaskStatus.DOWNLOADING,
-                        ) && (item.task.engine == EngineId.NATIVE_IMAGE ||
-                            item.sealId == null ||
-                            taskDownloadStateMap.keys.none { it.id == item.sealId })
-                    }
                     if (queueItems.isNotEmpty() && activeFilter == Filter.All) {
                         item(span = { GridItemSpan(maxLineSpan) }) {
                             QueueTasksSection(
@@ -727,7 +727,6 @@ fun DownloadPageImplV2(
                                 audioCount = filteredMap.size - videoCount,
                                 isGridView = isGridView,
                                 onToggleView = { isGridView = !isGridView },
-                                onShowMenu = { context.makeToast("Not implemented yet!") },
                             )
                         }
                     }
@@ -856,12 +855,22 @@ fun DownloadPageImplV2(
                 }
             }
         }
-        if (filteredMap.isEmpty()) {
+        if (filteredMap.isEmpty() && failedLinks.isEmpty() && queueItems.isEmpty()) {
             Box(modifier = Modifier.fillMaxSize()) {
-                DownloadQueuePlaceholder(
-                    modifier =
-                        Modifier.fillMaxHeight(0.4f).widthIn(max = 360.dp).align(Alignment.Center)
-                )
+                if (activeFilter == Filter.All) {
+                    DownloadQueuePlaceholder(
+                        modifier =
+                            Modifier.fillMaxHeight(0.4f).widthIn(max = 360.dp)
+                                .align(Alignment.Center)
+                    )
+                } else {
+                    Text(
+                        text = stringResource(R.string.tidedl_filter_empty),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.align(Alignment.Center).padding(horizontal = 24.dp),
+                    )
+                }
             }
         }
     }
@@ -1428,7 +1437,6 @@ fun SubHeader(
     audioCount: Int = 0,
     isGridView: Boolean = true,
     onToggleView: () -> Unit,
-    onShowMenu: () -> Unit,
 ) {
     val text = buildString {
         if (videoCount > 0) {
@@ -1447,7 +1455,7 @@ fun SubHeader(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Row(
-            modifier = Modifier.padding(start = 8.dp),
+            modifier = Modifier,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(text = text, style = MaterialTheme.typography.labelLarge)
@@ -1458,28 +1466,14 @@ fun SubHeader(
 
         FilledIconButton(
             onClick = onToggleView,
-            modifier = Modifier.clearAndSetSemantics {}.size(32.dp),
+            modifier = Modifier.size(40.dp),
             colors = IconButtonDefaults.filledIconButtonColors(containerColor = containerColor),
         ) {
             Icon(
                 imageVector =
                     if (isGridView) Icons.AutoMirrored.Outlined.List else Icons.Outlined.GridView,
-                contentDescription = null,
-                modifier = Modifier.size(16.dp),
-            )
-        }
-
-        Spacer(Modifier.width(4.dp))
-
-        FilledIconButton(
-            onClick = onShowMenu,
-            modifier = Modifier.clearAndSetSemantics {}.size(32.dp),
-            colors = IconButtonDefaults.filledIconButtonColors(containerColor = containerColor),
-        ) {
-            Icon(
-                imageVector = Icons.Outlined.MoreVert,
-                contentDescription = null,
-                modifier = Modifier.size(16.dp),
+                contentDescription = stringResource(R.string.tidedl_toggle_view),
+                modifier = Modifier.size(20.dp),
             )
         }
     }

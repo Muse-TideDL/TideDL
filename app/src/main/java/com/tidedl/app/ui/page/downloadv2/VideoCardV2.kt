@@ -212,7 +212,7 @@ private fun VideoListItemPreview() {
                 uploader = stringResource(R.string.video_creator_sample_text),
                 stateIndicator = {
                     ListItemStateText(
-                        modifier = Modifier.padding(top = 3.dp),
+                        modifier = Modifier.padding(top = 4.dp),
                         downloadState = downloadState,
                     )
                 },
@@ -362,7 +362,7 @@ private fun TitleText(
             overflow = TextOverflow.Ellipsis,
         )
         Text(
-            modifier = Modifier.padding(top = 3.dp),
+            modifier = Modifier.padding(top = 4.dp),
             text = uploader,
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -511,10 +511,7 @@ private fun CardItemStateText(
     downloadState: Task.DownloadState,
     roomStatus: TaskStatus? = null,
 ) {
-    val errorColor =
-        MaterialTheme.colorScheme.run {
-            if (LocalDarkTheme.current.isDarkTheme()) error else errorContainer
-        }
+    val errorColor = MaterialTheme.colorScheme.error
     val textStyle = MaterialTheme.typography.labelSmall
     val contentColor = Color.White
 
@@ -608,7 +605,11 @@ private fun ResumeButton(
                 .size(IconButtonSize)
                 .clip(CircleShape)
                 .drawBehind { drawCircle(background) }
-                .clickable(onClickLabel = stringResource(R.string.cancel), onClick = onClick)
+                .clickable(
+                    onClickLabel = stringResource(R.string.resume),
+                    role = androidx.compose.ui.semantics.Role.Button,
+                    onClick = onClick,
+                )
     ) {
         if (progress != null) {
             CircularProgressIndicator(
@@ -638,7 +639,11 @@ fun RestartButton(modifier: Modifier = Modifier, onClick: () -> Unit) {
                 .size(IconButtonSize)
                 .clip(CircleShape)
                 .drawBehind { drawCircle(background) }
-                .clickable(onClickLabel = stringResource(R.string.cancel), onClick = onClick)
+                .clickable(
+                    onClickLabel = stringResource(R.string.restart),
+                    role = androidx.compose.ui.semantics.Role.Button,
+                    onClick = onClick,
+                )
     ) {
         Icon(
             imageVector = Icons.Rounded.RestartAlt,
@@ -684,7 +689,11 @@ private fun ProgressButton(modifier: Modifier = Modifier, progress: Float, onCli
                 .size(IconButtonSize)
                 .clip(CircleShape)
                 .drawBehind { drawCircle(background) }
-                .clickable(onClickLabel = stringResource(R.string.cancel), onClick = onClick)
+                .clickable(
+                    onClickLabel = stringResource(R.string.tidedl_paused),
+                    role = androidx.compose.ui.semantics.Role.Button,
+                    onClick = onClick,
+                )
     ) {
         if (progress < 0) {
             CircularProgressIndicator(

@@ -472,6 +472,20 @@ fun VideoListPage(viewModel: VideoListViewModel = koinViewModel(), onNavigateBac
                     }
                 }
             }
+            if (fullVideoList.isNotEmpty() &&
+                videoList.none { it.filterSort(viewState, filterSet) }
+            ) {
+                item {
+                    Text(
+                        text = stringResource(R.string.tidedl_search_empty),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth()
+                            .padding(horizontal = 24.dp, vertical = 48.dp),
+                    )
+                }
+            }
             for (info in videoList) {
 
                 item(key = info.id, contentType = { info.videoPath.contains(AUDIO_REGEX) }) {

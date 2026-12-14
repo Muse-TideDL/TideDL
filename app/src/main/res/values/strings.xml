@@ -665,4 +665,7 @@
     <string name="tidedl_frame_preview_loading">Loading preview…</string>
     <string name="tidedl_frame_preview_failed">Preview unavailable</string>
     <string name="tidedl_history_empty_hint">Finished downloads will appear here. Tap a video for share and frame export.</string>
+    <string name="tidedl_toggle_view">Toggle grid/list view</string>
+    <string name="tidedl_filter_empty">No tasks in this filter yet</string>
+    <string name="tidedl_search_empty">No matching downloads</string>
 </resources>

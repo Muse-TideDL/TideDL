@@ -33,7 +33,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -123,7 +122,7 @@ fun MediaListItem(
                 )
                 if (author != "null")
                     Text(
-                        modifier = Modifier.padding(top = 3.dp),
+                        modifier = Modifier.padding(top = 4.dp),
                         text = author,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -131,7 +130,7 @@ fun MediaListItem(
                         overflow = TextOverflow.Ellipsis,
                     )
                 Text(
-                    modifier = Modifier.padding(top = 3.dp),
+                    modifier = Modifier.padding(top = 4.dp),
                     text =
                         if (isFileAvailable) fileSizeText else stringResource(R.string.unavailable),
                     style = MaterialTheme.typography.labelSmall,
@@ -149,9 +148,9 @@ fun MediaListItem(
             enter = fadeIn(tween(100)),
             exit = fadeOut(tween(100)),
         ) {
-            IconButton(modifier = Modifier.clearAndSetSemantics {}, onClick = onShowContextMenu) {
+            IconButton(onClick = onShowContextMenu) {
                 Icon(
-                    modifier = Modifier.size(18.dp),
+                    modifier = Modifier.size(20.dp),
                     imageVector = Icons.Outlined.MoreVert,
                     contentDescription = stringResource(id = R.string.show_more_actions),
                 )
@@ -172,7 +171,7 @@ fun MediaImage(
             modifier
                 .height(90.dp)
                 .aspectRatio(if (!isAudio) 16f / 9f else 1f, matchHeightConstraintsFirst = true)
-                .clip(MaterialTheme.shapes.extraSmall),
+                .clip(MaterialTheme.shapes.medium),
         model = imageModel,
         contentDescription = contentDescription,
         contentScale = ContentScale.Crop,

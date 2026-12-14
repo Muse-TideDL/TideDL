@@ -655,4 +655,7 @@
     <string name="tidedl_frame_preview_loading">预览加载中…</string>
     <string name="tidedl_frame_preview_failed">预览不可用</string>
     <string name="tidedl_history_empty_hint">下载完成的内容会出现在这里，点开视频可分享或导出单帧。</string>
+    <string name="tidedl_toggle_view">切换网格/列表视图</string>
+    <string name="tidedl_filter_empty">这个筛选下还没有任务</string>
+    <string name="tidedl_search_empty">没有匹配的下载记录</string>
 </resources>
