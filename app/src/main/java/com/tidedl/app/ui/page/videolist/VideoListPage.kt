@@ -93,6 +93,7 @@ import com.tidedl.app.ui.component.BackButton
 import com.tidedl.app.ui.component.CheckBoxItem
 import com.tidedl.app.ui.component.ConfirmButton
 import com.tidedl.app.ui.component.DismissButton
+import com.tidedl.app.ui.component.FrameExportSheet
 import com.tidedl.app.ui.component.MediaListItem
 import com.tidedl.app.ui.component.TideDLDialog
 import com.tidedl.app.ui.component.TideDLSearchBar
@@ -265,6 +266,7 @@ fun VideoListPage(viewModel: VideoListViewModel = koinViewModel(), onNavigateBac
 
     var showRemoveDialog by remember { mutableStateOf(false) }
     var showBottomSheet by remember { mutableStateOf(false) }
+    var showFrameExport by remember { mutableStateOf(false) }
 
     BackHandler(isSelectEnabled || viewState.isSearching) {
         if (isSelectEnabled) {
@@ -434,8 +436,15 @@ fun VideoListPage(viewModel: VideoListViewModel = koinViewModel(), onNavigateBac
                     )
                     Text(
                         text = stringResource(R.string.no_downloaded_media),
-                        style = MaterialTheme.typography.labelLarge,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text = stringResource(R.string.tidedl_history_empty_hint),
+                        style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        modifier = Modifier.padding(top = 4.dp, start = 24.dp, end = 24.dp),
                     )
                 }
             }
@@ -525,6 +534,15 @@ fun VideoListPage(viewModel: VideoListViewModel = koinViewModel(), onNavigateBac
                 scope.launch { sheetState.hide() }.invokeOnCompletion { showBottomSheet = false }
             },
             onDelete = { showRemoveDialog = true },
+            onExportFrame = { showFrameExport = true },
+        )
+    }
+
+    if (showFrameExport) {
+        FrameExportSheet(
+            videoPath = currentVideoInfo.videoPath,
+            videoTitle = currentVideoInfo.videoTitle,
+            onDismissRequest = { showFrameExport = false },
         )
     }
 

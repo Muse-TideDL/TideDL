@@ -21,6 +21,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.Link
+import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -51,7 +52,10 @@ import com.tidedl.app.ui.component.OutlinedButtonWithIcon
 import com.tidedl.app.ui.component.TideDLModalBottomSheetM2
 import com.tidedl.app.ui.theme.TideDLTheme
 import com.tidedl.app.util.FileUtil
+import com.tidedl.app.util.AUDIO_REGEX
 import com.tidedl.app.util.ToastUtil
+import com.tidedl.core.frame.FrameExportPolicy
+import java.io.File
 
 @Composable
 fun VideoDetailDrawer(
@@ -60,6 +64,7 @@ fun VideoDetailDrawer(
     isFileAvailable: Boolean = true,
     onDismissRequest: () -> Unit = {},
     onDelete: () -> Unit = {},
+    onExportFrame: () -> Unit = {},
 ) {
     val uriHandler = LocalUriHandler.current
     val view = LocalView.current
@@ -107,6 +112,16 @@ fun VideoDetailDrawer(
                     context.startActivity(Intent.createChooser(this, shareTitle))
                 }
             },
+            // 单帧入口只给视频条目：路径带视频扩展名，或 SAF Uri 且非音频。
+            showExportFrame = isFileAvailable &&
+                (FrameExportPolicy.isVideoFileName(File(videoPath).name) ||
+                    (videoPath.startsWith("content://") &&
+                        !videoPath.contains(Regex(AUDIO_REGEX)))),
+            onExportFrame = {
+                view.slightHapticFeedback()
+                onDismissRequest()
+                onExportFrame()
+            },
         )
     }
 }
@@ -140,6 +155,8 @@ fun VideoDetailDrawerImpl(
     onDelete: () -> Unit = {},
     onOpenLink: () -> Unit = {},
     onShareFile: () -> Unit = {},
+    showExportFrame: Boolean = false,
+    onExportFrame: () -> Unit = {},
 ) {
     val clipboardManager = LocalClipboardManager.current
     val context = LocalContext.current
@@ -199,6 +216,14 @@ fun VideoDetailDrawerImpl(
                     icon = Icons.Outlined.Delete,
                     text = stringResource(R.string.remove),
                 )
+                if (isFileAvailable && showExportFrame) {
+                    OutlinedButtonWithIcon(
+                        modifier = Modifier.padding(horizontal = 12.dp),
+                        onClick = onExportFrame,
+                        icon = Icons.Outlined.PhotoCamera,
+                        text = stringResource(R.string.tidedl_frame_export),
+                    )
+                }
                 if (isFileAvailable) {
                     FilledTonalButtonWithIcon(
                         onClick = onShareFile,

@@ -641,4 +641,18 @@
     <string name="tidedl_yt_stats_count">%1$s · %2$d 次</string>
     <string name="tidedl_yt_stats_clear">清零统计</string>
     <string name="tidedl_yt_stats_cleared">YouTube 失败统计已清零</string>
+
+    <string name="tidedl_frame_export">导出单帧</string>
+    <string name="tidedl_frame_export_title">导出一帧为图片</string>
+    <string name="tidedl_frame_time_label">时间点（分:秒 或秒数）</string>
+    <string name="tidedl_frame_duration">总时长 %1$s</string>
+    <string name="tidedl_frame_duration_unknown">未探测到时长，请输入视频内的时间点</string>
+    <string name="tidedl_frame_time_invalid">请输入有效时间，如 01:23 或 83</string>
+    <string name="tidedl_frame_format">格式</string>
+    <string name="tidedl_frame_exporting">导出中…</string>
+    <string name="tidedl_frame_export_done">单帧已保存到 %1$s</string>
+    <string name="tidedl_frame_export_failed">单帧导出失败，时间点可能超出视频或文件不可用</string>
+    <string name="tidedl_frame_preview_loading">预览加载中…</string>
+    <string name="tidedl_frame_preview_failed">预览不可用</string>
+    <string name="tidedl_history_empty_hint">下载完成的内容会出现在这里，点开视频可分享或导出单帧。</string>
 </resources>

@@ -1132,7 +1132,7 @@ object DownloadUtil {
     }
 
     /** 随包 ffmpeg 二进制：youtubedl-android 以 libffmpeg.so 形式随包。 */
-    private fun findFfmpegBinary(): File? {
+    internal fun findFfmpegBinary(): File? {
         val candidates = mutableListOf(
             File(context.applicationInfo.nativeLibraryDir, "libffmpeg.so"),
         )

@@ -80,3 +80,7 @@
 # Koin definitions and kotlinx.serialization are covered by consumer rules
 # plus the serializer keeps above; keep annotations for reflection.
 -keepattributes RuntimeVisibleAnnotations,AnnotationDefault,Signature,InnerClasses,EnclosingMethod
+
+# 第十三轮单帧导出：无反射/序列化路径，显式 keep 防 R8 误删入口类。
+-keep class com.tidedl.app.tidedl.FrameExporter { *; }
+-keep class com.tidedl.core.frame.** { *; }

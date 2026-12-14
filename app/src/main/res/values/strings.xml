@@ -651,4 +651,18 @@
     <string name="tidedl_yt_stats_count">%1$s · %2$d</string>
     <string name="tidedl_yt_stats_clear">Clear stats</string>
     <string name="tidedl_yt_stats_cleared">YouTube failure stats cleared</string>
+
+    <string name="tidedl_frame_export">Export frame</string>
+    <string name="tidedl_frame_export_title">Export a frame as image</string>
+    <string name="tidedl_frame_time_label">Time (mm:ss or seconds)</string>
+    <string name="tidedl_frame_duration">Duration %1$s</string>
+    <string name="tidedl_frame_duration_unknown">Duration unknown; enter a time within the video</string>
+    <string name="tidedl_frame_time_invalid">Enter a valid time, e.g. 01:23 or 83</string>
+    <string name="tidedl_frame_format">Format</string>
+    <string name="tidedl_frame_exporting">Exporting…</string>
+    <string name="tidedl_frame_export_done">Frame saved to %1$s</string>
+    <string name="tidedl_frame_export_failed">Frame export failed. The time may be beyond the video, or the file is unavailable</string>
+    <string name="tidedl_frame_preview_loading">Loading preview…</string>
+    <string name="tidedl_frame_preview_failed">Preview unavailable</string>
+    <string name="tidedl_history_empty_hint">Finished downloads will appear here. Tap a video for share and frame export.</string>
 </resources>

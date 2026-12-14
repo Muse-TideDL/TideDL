@@ -59,7 +59,7 @@ android {
         applicationId = "com.tidedl.app"
         minSdk = 24
         targetSdk = 35
-        versionCode = 1_000_220
+        versionCode = 1_000_230
         check(versionCode == currentVersionCode)
 
         versionName = baseVersionName

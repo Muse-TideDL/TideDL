@@ -24,6 +24,7 @@ import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.PauseCircle
+import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material.icons.outlined.VideoFile
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -330,6 +331,30 @@ fun LazyListScope.ActionButtons(
             item(key = "ShareButton") {
                 ShareButton(modifier = Modifier.animateItem()) {
                     onActionPost(task, UiAction.ShareFile(downloadState.filePath))
+                }
+            }
+            // 第十三轮：已完成视频任务可导出单帧（音频/图片产物不给入口）。
+            val completedPath = downloadState.filePath
+            if (completedPath != null &&
+                com.tidedl.core.frame.FrameExportPolicy.isVideoFileName(
+                    java.io.File(completedPath).name
+                )
+            ) {
+                item(key = "ExportFrameButton") {
+                    ActionSheetPrimaryButton(
+                        modifier = Modifier.animateItem(),
+                        containerColor = LocalFixedColorRoles.current.tertiaryFixed,
+                        contentColor = LocalFixedColorRoles.current.onTertiaryFixedVariant,
+                        imageVector = Icons.Outlined.PhotoCamera,
+                        text = stringResource(R.string.tidedl_frame_export),
+                        onClick = {
+                            onActionPost(
+                                task,
+                                UiAction.ExportFrame(completedPath, viewState.title),
+                            )
+                            onDismissRequest()
+                        },
+                    )
                 }
             }
         }

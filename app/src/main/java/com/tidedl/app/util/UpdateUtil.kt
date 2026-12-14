@@ -42,12 +42,13 @@ object UpdateUtil {
     /**
      * 第二轮修复（2026-12-10）：随包内置的 yt-dlp 版本下限。
      * app/src/main/res/raw/ytdlp 覆盖了 youtubedl-android 库自带的
-     * R.raw.ytdlp（0.18.1 内嵌 2025.11.12），新装直接用 2026.12.06；
+     * R.raw.ytdlp（0.18.1 内嵌 2025.11.12），新装直接用随包版本（第十三轮升至 2026.12.12，官方
+     * SHA2-256SUMS 校验一致）；
      * 但已安装用户的 noBackupFilesDir 里已有旧二进制，init 不会重拷，
      * [YtdlpUpdater] 的每周节流又可能让设置页继续显示旧版本。记录版本
      * 低于该下限时，更新器绕过节流立即拉新版，保证设置里显示的版本确实变新。
      */
-    const val BUNDLED_YT_DLP_VERSION = "2026.12.06"
+    const val BUNDLED_YT_DLP_VERSION = "2026.12.12"
 
     /**
      * 纯函数：[version] 是否低于 [floor]。空串/无法解析视为低于下限

@@ -132,6 +132,7 @@ import com.tidedl.app.ui.common.HapticFeedback.slightHapticFeedback
 import com.tidedl.app.ui.common.LocalDarkTheme
 import com.tidedl.app.ui.common.LocalFixedColorRoles
 import com.tidedl.app.ui.common.LocalWindowWidthState
+import com.tidedl.app.ui.component.FrameExportSheet
 import com.tidedl.app.ui.component.TideDLModalBottomSheet
 import com.tidedl.app.ui.component.SelectionGroupDefaults
 import com.tidedl.app.ui.component.SelectionGroupItem
@@ -225,6 +226,8 @@ sealed interface UiAction {
     data object Resume : UiAction
 
     data class CopyErrorReport(val throwable: Throwable) : UiAction
+
+    data class ExportFrame(val filePath: String, val title: String) : UiAction
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -253,6 +256,7 @@ fun DownloadPageV2(
     var preferencesForRetry by remember {
         mutableStateOf(DownloadUtil.DownloadPreferences.createFromPreferences())
     }
+    var frameExportTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
     DownloadPageImplV2(
         modifier = modifier,
         taskDownloadStateMap = downloader.getTaskStateMap(),
@@ -418,7 +422,18 @@ fun DownloadPageV2(
                     context.startActivity(Intent.createChooser(it, shareTitle))
                 }
             }
+            is UiAction.ExportFrame -> {
+                frameExportTarget = action.filePath to action.title
+            }
         }
+    }
+
+    frameExportTarget?.let { (path, title) ->
+        FrameExportSheet(
+            videoPath = path,
+            videoTitle = title,
+            onDismissRequest = { frameExportTarget = null },
+        )
     }
 
     var preferences by remember {
@@ -937,7 +952,7 @@ private fun QueueSwipeBox(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .clip(RoundedCornerShape(16.dp))
+                    .clip(MaterialTheme.shapes.medium)
                     .background(
                         if (isStart) MaterialTheme.colorScheme.secondaryContainer
                         else MaterialTheme.colorScheme.errorContainer
@@ -999,7 +1014,7 @@ private fun QueueTasksSection(
             ) {
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceContainer,
-                    shape = RoundedCornerShape(16.dp),
+                    shape = MaterialTheme.shapes.medium,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(modifier = Modifier.padding(14.dp)) {
@@ -1161,7 +1176,7 @@ private fun FailedLinksSection(
         failedLinks.forEach { record ->
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainer,
-                shape = RoundedCornerShape(16.dp),
+                shape = MaterialTheme.shapes.medium,
                 modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
             ) {
                 Column(modifier = Modifier.padding(14.dp)) {
@@ -1262,7 +1277,7 @@ private fun HeaderCompact(modifier: Modifier = Modifier, onMenuOpen: () -> Unit)
         Box(
             modifier = Modifier
                 .size(40.dp)
-                .clip(RoundedCornerShape(14.dp))
+                .clip(MaterialTheme.shapes.small)
                 .background(MaterialTheme.colorScheme.primaryContainer),
             contentAlignment = Alignment.Center,
         ) {
@@ -1277,7 +1292,7 @@ private fun HeaderCompact(modifier: Modifier = Modifier, onMenuOpen: () -> Unit)
         Column {
             Text(
                 stringResource(R.string.download_queue),
-                style = MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp),
+                style = MaterialTheme.typography.titleLarge,
             )
             Text(
                 stringResource(R.string.tidedl_home_subtitle),

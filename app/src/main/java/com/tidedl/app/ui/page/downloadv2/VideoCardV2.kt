@@ -22,7 +22,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.outlined.Cancel
@@ -241,7 +240,7 @@ fun VideoCardV2(
 
     Card(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(24.dp),
+        shape = MaterialTheme.shapes.large,
         colors = CardDefaults.cardColors(containerColor = containerColor),
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
     ) {
@@ -328,7 +327,7 @@ private fun ListItemImage(modifier: Modifier = Modifier, thumbnailModel: Any? = 
             modifier =
                 Modifier.width(160.dp)
                     .aspectRatio(16f / 9f, matchHeightConstraintsFirst = true)
-                    .clip(RoundedCornerShape(16.dp)),
+                    .clip(MaterialTheme.shapes.medium),
             contentScale = ContentScale.Crop,
             contentDescription = null,
         )
@@ -338,7 +337,7 @@ private fun ListItemImage(modifier: Modifier = Modifier, thumbnailModel: Any? = 
                 modifier
                     .width(160.dp)
                     .aspectRatio(16f / 9f, matchHeightConstraintsFirst = true)
-                    .clip(MaterialTheme.shapes.extraSmall)
+                    .clip(MaterialTheme.shapes.medium)
                     .background(MaterialTheme.colorScheme.surfaceContainerHighest)
         ) {}
     }
@@ -380,11 +379,14 @@ private fun VideoInfoLabel(modifier: Modifier = Modifier, duration: Int, fileSiz
         color = LabelContainerColor,
         shape = MaterialTheme.shapes.extraSmall,
     ) {
-        val fileSizeText = fileSizeApprox.toFileSizeText()
-        val durationText = duration.toDurationText()
+        val label = listOfNotNull(
+            fileSizeApprox.takeIf { it > 0 }?.toFileSizeText(),
+            duration.takeIf { it > 0 }?.toDurationText(),
+        ).joinToString("  ")
+        if (label.isEmpty()) return
         Text(
-            modifier = Modifier.padding(horizontal = 4.dp),
-            text = "$fileSizeText  $durationText",
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+            text = label,
             style = MaterialTheme.typography.labelSmall,
             color = Color.White,
         )
@@ -398,12 +400,12 @@ fun CardStateIndicator(
     roomStatus: TaskStatus? = null,
 ) {
     Surface(
-        modifier = modifier.padding(vertical = 12.dp, horizontal = 8.dp),
+        modifier = modifier.padding(vertical = 12.dp, horizontal = 12.dp),
         color = LabelContainerColor,
         shape = MaterialTheme.shapes.extraSmall,
     ) {
         CardItemStateText(
-            modifier = Modifier.padding(horizontal = 4.dp),
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
             downloadState = downloadState,
             roomStatus = roomStatus,
         )
@@ -516,6 +518,8 @@ private fun CardItemStateText(
     val textStyle = MaterialTheme.typography.labelSmall
     val contentColor = Color.White
 
+    val runningPercent = (downloadState as? Running)?.progress
+        ?.takeIf { it >= 0f }
     val text =
         when {
             roomStatus == TaskStatus.PAUSED -> R.string.tidedl_paused
@@ -541,7 +545,11 @@ private fun CardItemStateText(
             Spacer(Modifier.width(4.dp))
         }
         Text(
-            text = stringResource(id = text),
+            text = if (runningPercent != null) {
+                "%.1f %%".format(runningPercent * 100)
+            } else {
+                stringResource(id = text)
+            },
             modifier = Modifier,
             style = textStyle,
             color = contentColor,
