@@ -374,16 +374,16 @@ private fun TitleText(
 
 @Composable
 private fun VideoInfoLabel(modifier: Modifier = Modifier, duration: Int, fileSizeApprox: Double) {
+    val label = listOfNotNull(
+        fileSizeApprox.takeIf { it > 0 }?.toFileSizeText(),
+        duration.takeIf { it > 0 }?.toDurationText(),
+    ).joinToString("  ")
+    if (label.isEmpty()) return
     Surface(
         modifier = modifier.padding(4.dp),
         color = LabelContainerColor,
         shape = MaterialTheme.shapes.extraSmall,
     ) {
-        val label = listOfNotNull(
-            fileSizeApprox.takeIf { it > 0 }?.toFileSizeText(),
-            duration.takeIf { it > 0 }?.toDurationText(),
-        ).joinToString("  ")
-        if (label.isEmpty()) return
         Text(
             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
             text = label,
