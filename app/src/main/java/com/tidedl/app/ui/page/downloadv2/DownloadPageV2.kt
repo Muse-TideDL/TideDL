@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -146,6 +148,7 @@ import com.tidedl.app.ui.page.downloadv2.configure.PreferencesMock
 import com.tidedl.app.ui.svg.DynamicColorImageVectors
 import com.tidedl.app.ui.svg.drawablevectors.download
 import com.tidedl.app.ui.theme.TideDLTheme
+import com.tidedl.app.ui.theme.TideSpacing
 import com.tidedl.app.util.DownloadUtil
 import com.tidedl.app.util.FileUtil
 import com.tidedl.app.util.getErrorReport
@@ -855,7 +858,11 @@ fun DownloadPageImplV2(
                 }
             }
         }
-        if (filteredMap.isEmpty() && failedLinks.isEmpty() && queueItems.isEmpty()) {
+        // 非 All 筛选时失败链接/队列区不渲染，筛选结果为空也要给文案，
+        // 不能整页空白（失败/队列非空时旧条件会把空状态一起挡掉）。
+        if (filteredMap.isEmpty() &&
+            (activeFilter != Filter.All || (failedLinks.isEmpty() && queueItems.isEmpty()))
+        ) {
             Box(modifier = Modifier.fillMaxSize()) {
                 if (activeFilter == Filter.All) {
                     DownloadQueuePlaceholder(
@@ -1153,6 +1160,7 @@ private fun QueueTasksSection(
  * 失败链接区（第七轮）：解析/下载失败的链接保留在这里，可一键重试、
  * 打开配置、复制或删除。只存链接与原因摘要，不含 Cookie 等敏感信息。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun FailedLinksSection(
     failedLinks: List<FailedLinkRecord>,
@@ -1186,9 +1194,9 @@ private fun FailedLinksSection(
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainer,
                 shape = MaterialTheme.shapes.medium,
-                modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                modifier = Modifier.fillMaxWidth().padding(bottom = TideSpacing.md),
             ) {
-                Column(modifier = Modifier.padding(14.dp)) {
+                Column(modifier = Modifier.padding(TideSpacing.cardPadding)) {
                     Text(
                         text = record.title?.takeIf { it.isNotBlank() } ?: record.url,
                         style = MaterialTheme.typography.bodyMedium,
@@ -1229,10 +1237,11 @@ private fun FailedLinksSection(
                             modifier = Modifier.padding(top = 4.dp),
                         )
                     }
-                    Row(
-                        modifier = Modifier.padding(top = 10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                    // 窄屏/大字号时按钮行换行，不挤出卡片。
+                    FlowRow(
+                        modifier = Modifier.padding(top = TideSpacing.md),
+                        horizontalArrangement = Arrangement.spacedBy(TideSpacing.sm),
+                        verticalArrangement = Arrangement.spacedBy(TideSpacing.sm),
                     ) {
                         Button(onClick = { onRetry(record) }) {
                             Icon(Icons.Outlined.Refresh, null, Modifier.size(16.dp))

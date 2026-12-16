@@ -23,6 +23,7 @@ import com.tidedl.app.tidedl.ImageTaskRunner
 import com.tidedl.app.tidedl.OkHttpImageHttpClient
 import com.tidedl.app.tidedl.SharedPrefsCookieStore
 import com.tidedl.app.tidedl.SharedPrefsRestoreModeStore
+import com.tidedl.app.tidedl.NativeInitGate
 import com.tidedl.app.tidedl.TideDlBridge
 import com.tidedl.app.tidedl.TideDlCookieFiles
 import com.tidedl.app.tidedl.TideDlImageExecutor
@@ -64,8 +65,6 @@ import com.tencent.mmkv.MMKV
 import com.tidedl.core.cookie.CookieVault
 import com.tidedl.core.engine.YtDlpEngine
 import com.tidedl.core.image.ImageHttpClient
-import com.tidedl.core.image.NativeImageEngine
-import com.yausername.aria2c.Aria2c
 import com.yausername.ffmpeg.FFmpeg
 import com.yausername.youtubedl_android.YoutubeDL
 import java.io.File
@@ -85,6 +84,12 @@ class App : Application() {
     override fun onCreate() {
         super.onCreate()
         MMKV.initialize(this)
+
+        // alpha.14 明文红线：清扫上次进程残留的临时 Cookie 文件。
+        // 必须在任何任务租借之前——故同步放在 onCreate 最前面
+        // （adapter 启动前、UI 可交互前），此时本进程无在用租借，
+        // 删到的必然是上次被杀/崩溃的残留。文件数极少，同步可接受。
+        TideDlCookieFiles.sweepStaleCookieFiles(cacheDir)
 
         startKoin {
             androidLogger()
@@ -110,11 +115,12 @@ class App : Application() {
                     // 执行器（Cookie 头按域名匹配、入库历史 + 媒体库扫描）。
                     // 按接口类型注册：引擎要 ImageHttpClient、适配器要 ImageTaskRunner。
                     single<ImageHttpClient> { OkHttpImageHttpClient() }
-                    single { NativeImageEngine(get()) }
+                    // alpha.14：执行器每 run 自建引擎（Cookie 按 host 过滤
+                    // 的传输层是按任务定制的），故注入 httpClient 而非共享引擎。
                     single<ImageTaskRunner> {
                         TideDlImageExecutor(
                             context = androidContext(),
-                            engine = get(),
+                            httpClient = get(),
                             cookieVault = get(),
                             bridge = get(),
                         )
@@ -131,6 +137,7 @@ class App : Application() {
                             com.tidedl.app.tidedl.db.TIDEDL_MIGRATION_1_2,
                             com.tidedl.app.tidedl.db.TIDEDL_MIGRATION_2_3,
                             com.tidedl.app.tidedl.db.TIDEDL_MIGRATION_3_4,
+                            com.tidedl.app.tidedl.db.TIDEDL_MIGRATION_4_5,
                         ).build()
                     }
                     single { get<TideDlDatabase>().taskDao() }
@@ -239,13 +246,20 @@ class App : Application() {
                         ?.let { YT_DLP_VERSION.updateString(it) }
                 }
                 FFmpeg.init(this@App)
-                Aria2c.init(this@App)
+                // alpha.14 init 门控：YoutubeDL/FFmpeg 顺序 init 完成
+                // 即发信号，probe/下载 execute 前的等待在此放行。
+                // aria2c 不再启动时 init，改首次启用懒 init
+                // （NativeInitGate.ensureAria2c）。
+                NativeInitGate.markReady(success = true)
                 // Stage-0 Cookie 清理（R2）：删除旧链路的明文常驻 cookies.txt；
                 // 不再从 WebView 私有 SQLite 读 Cookie（禁令）。登录态只走
                 // CookieVault（Keystore 加密），首次启动后需重新导入。
                 runCatching { getCookiesFile().takeIf { it.exists() }?.delete() }
                 UpdateUtil.deleteOutdatedApk()
             } catch (th: Throwable) {
+                // init 失败也发信号：等待方放行，execute 报真实错误，
+                // 不被门控无限卡住。
+                NativeInitGate.markReady(success = false)
                 withContext(Dispatchers.Main) { startCrashReportActivity(th) }
             }
         }

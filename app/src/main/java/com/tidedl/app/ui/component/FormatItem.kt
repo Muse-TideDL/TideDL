@@ -215,7 +215,7 @@ fun SuggestedFormatItem(
     val duration = videoInfo.duration ?: 0.0
 
     val containsVideo = requestedFormats.any { it.containsVideo() }
-    val containsAudio = requestedFormats.any { it.containsVideo() }
+    val containsAudio = requestedFormats.any { it.containsAudio() }
 
     val title = requestedFormats.joinToString(separator = " + ") { it.format.toString() }
 
@@ -367,7 +367,7 @@ fun FormatItem(
                 minLines = 2,
                 maxLines = 2,
                 color = animatedTitleColor,
-                overflow = TextOverflow.Clip,
+                overflow = TextOverflow.Ellipsis,
             )
 
             Text(

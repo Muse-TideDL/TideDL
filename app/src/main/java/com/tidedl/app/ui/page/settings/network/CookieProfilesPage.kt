@@ -251,7 +251,12 @@ fun CookieProfilePage(
                         description = staleProfiles.joinToString(", ") {
                             it.label ?: it.siteKey
                         },
-                        onClick = {},
+                        // 点击直达第一个过期档案的重新登录对话框，不再是假动作。
+                        onClick = {
+                            cookiesViewModel.setEditingProfile(staleProfiles.first())
+                            showEditDialog = true
+                        },
+                        onClickLabel = stringResource(id = R.string.generate_new_cookies),
                     )
                 }
             }
@@ -393,11 +398,11 @@ fun CookieGeneratorDialog(
                 )
             }
         },
-        dismissButton = { DismissButton { onDismissRequest() } },
+        // 对话框本身不收 Netscape 文本（无内容可存），登录态导入在
+        // WebView 页关闭时由 refreshFromWebView 完成；按钮如实叫「关闭」，
+        // 不再用「确认」假装保存，也不再与「取消」重复。
         confirmButton = {
-            // 手动导入途径：对话框本身不收 Netscape 文本（无内容可存），确认仅关闭；
-            // 登录态的导入在 WebView 页关闭时由 refreshFromWebView 完成。
-            ConfirmButton(enabled = url.isNotEmpty()) {
+            ConfirmButton(text = stringResource(id = R.string.close)) {
                 onDismissRequest()
             }
         },

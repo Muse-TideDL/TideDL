@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -21,6 +22,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -235,13 +237,14 @@ private fun SubscriptionCard(
                 Switch(checked = sub.enabled, onCheckedChange = onEnabledChange)
             }
             Spacer(Modifier.height(8.dp))
+            val disabledLabel = stringResource(R.string.tidedl_subscription_disabled)
             Text(
                 text = buildString {
                     append(modeLabel)
                     append(" · ")
                     append(intervalLabel)
                     if (sub.wifiOnly) append(" · Wi-Fi")
-                    if (!sub.enabled) append(" · 已停用")
+                    if (!sub.enabled) append(" · ").append(disabledLabel)
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -280,7 +283,14 @@ private fun SubscriptionCard(
             }
             Row(modifier = Modifier.fillMaxWidth()) {
                 TextButton(onClick = onCheckNow, enabled = !checking) {
-                    Icon(Icons.Outlined.Refresh, contentDescription = null)
+                    if (checking) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                        )
+                    } else {
+                        Icon(Icons.Outlined.Refresh, contentDescription = null)
+                    }
                     Spacer(Modifier.width(4.dp))
                     Text(
                         stringResource(
@@ -317,6 +327,8 @@ private fun AddSubscriptionDialog(
     var wifiOnly by remember { mutableStateOf(false) }
     var firstLatest by remember { mutableStateOf(0) }
     val urlValid = SubscriptionPolicy.validateSourceUrl(url) == null
+    // 非空且无效时就地红字给原因（空输入先不报错，避免一打开就红）。
+    val showUrlError = url.isNotBlank() && !urlValid
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -327,10 +339,20 @@ private fun AddSubscriptionDialog(
                     value = url,
                     onValueChange = { url = it },
                     singleLine = false,
+                    isError = showUrlError,
                     modifier = Modifier.fillMaxWidth(),
                     label = { Text(stringResource(R.string.tidedl_subscription_url)) },
                     supportingText = {
-                        Text(stringResource(R.string.tidedl_subscription_url_hint))
+                        if (showUrlError) {
+                            Text(
+                                text = stringResource(
+                                    R.string.tidedl_subscription_url_invalid
+                                ),
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        } else {
+                            Text(stringResource(R.string.tidedl_subscription_url_hint))
+                        }
                     },
                 )
                 Spacer(Modifier.height(8.dp))

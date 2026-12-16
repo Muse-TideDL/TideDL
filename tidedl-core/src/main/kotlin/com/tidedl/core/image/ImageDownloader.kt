@@ -56,9 +56,16 @@ data class ImageDownloadResult(
  *   （同 URL 重复入队不再重复下载）；同一次执行内重复 dedupKey 只下一张。
  * - 断点续传：在途文件写 `<name>.part`，存在 .part 时发 `Range` 续传；
  *   服务器不支持 Range（回 200）时删 .part 从头下；成功后 .part 改名
- *   为正式文件；取消/失败都保留 .part 供下次续传。
+ *   为正式文件；取消/失败都保留 .part 供下次续传。416 且 .part 非空
+ *   视为已下完（Range 起点已到文件尾），直接改名完成。206 带
+ *   Content-Range 时校验起点与 .part 大小一致，不一致删 .part 重下，
+ *   绝不把对不上的两段拼成坏文件。
+ * - 完整性校验：实际写入与 Content-Length（或 Content-Range 区间长）
+ *   不符判截断/超长并重试，截断保留 .part 续传、超长删 .part 重下，
+ *   都不改名冒充完成；200 空体判失败重试，不落空文件。
  * - 失败重试：网络异常 / 5xx / 429 按 [maxRetries] 重试（线性退避）；
  *   404、403、非图片 Content-Type、其它 4xx 不重试，直接记失败。
+ *   进度按每张图 .part 的绝对字节记账，重试/重下不重复累计。
  * - 进度：[ProgressListener] 按已完成字节聚合上报（总大小全部已知时
  *   才有 fraction，否则为 null、UI 显示不定进度）；回调节流
  *   [progressThrottleMillis]，单项完成时必报一次。
@@ -138,6 +145,11 @@ class ImageDownloader(
                 continue
             }
             if (target.exists()) target.delete()
+            // 本张图已计入 completedBytes 的字节数。downloadOne 上报的是
+            // .part 的绝对字节（不是增量），这里按差值对账：重试续传时
+            // 绝对值只增不重计，删 .part 重下时绝对值回落、差值为负
+            // 自动扣回，completedBytes 不会因重试重复累计超过真实落盘。
+            var countedBytes = 0L
             when (
                 val outcome = downloadOne(
                     request = request,
@@ -145,13 +157,18 @@ class ImageDownloader(
                     part = part,
                     headers = headers,
                     isCancelled = isCancelled,
-                    onBytes = { bytes ->
-                        completedBytes += bytes
+                    onPartBytes = { absoluteBytes ->
+                        completedBytes += absoluteBytes - countedBytes
+                        countedBytes = absoluteBytes
                         report()
                     },
                 )
             ) {
                 is OneOutcome.Done -> {
+                    // 与最终文件大小对齐（416/续传等路径上报的绝对值
+                    // 本应已等于 outcome.bytes，这里兜底对账一次）。
+                    completedBytes += outcome.bytes - countedBytes
+                    countedBytes = outcome.bytes
                     completed += CompletedImage(request, target.absolutePath, outcome.bytes)
                     doneDedupKeys += request.dedupKey
                     report(force = true)
@@ -206,13 +223,13 @@ class ImageDownloader(
         part: File,
         headers: Map<String, String>,
         isCancelled: () -> Boolean,
-        onBytes: (Long) -> Unit,
+        onPartBytes: (Long) -> Unit,
     ): OneOutcome {
         var attempt = 0
         var lastMessage = "下载失败"
         while (true) {
             if (isCancelled()) return OneOutcome.Cancelled
-            when (val step = downloadAttempt(request, target, part, headers, isCancelled, onBytes)) {
+            when (val step = downloadAttempt(request, target, part, headers, isCancelled, onPartBytes)) {
                 is StepOutcome.Finish -> return step.outcome
                 is StepOutcome.Retry -> {
                     lastMessage = step.message
@@ -232,7 +249,7 @@ class ImageDownloader(
         part: File,
         headers: Map<String, String>,
         isCancelled: () -> Boolean,
-        onBytes: (Long) -> Unit,
+        onPartBytes: (Long) -> Unit,
     ): StepOutcome {
         val partSize = if (part.exists()) part.length() else 0L
         val response = try {
@@ -253,42 +270,94 @@ class ImageDownloader(
                 404 -> return StepOutcome.Finish(OneOutcome.Failed(ErrorCode.NOT_FOUND, "图片不存在或已被删除"))
                 403 -> return StepOutcome.Finish(OneOutcome.Failed(ErrorCode.NEED_LOGIN, "需要登录后才能下载该图片"))
                 429 -> return StepOutcome.Retry("请求过于频繁，稍后重试")
+                416 -> {
+                    // Range 起点已到/超过文件尾：.part 非空即视为已下完，
+                    // 直接改名完成，不再发请求。 .part 为空时 416 是真错误。
+                    if (partSize <= 0) {
+                        return StepOutcome.Finish(
+                            OneOutcome.Failed(ErrorCode.UNKNOWN, "下载失败（HTTP 416）"),
+                        )
+                    }
+                    onPartBytes(partSize)
+                    return if (renamePart(part, target)) {
+                        StepOutcome.Finish(OneOutcome.Done(partSize))
+                    } else {
+                        StepOutcome.Finish(OneOutcome.Failed(ErrorCode.UNKNOWN, "保存文件失败"))
+                    }
+                }
                 in 400..499 -> return StepOutcome.Finish(
                     OneOutcome.Failed(ErrorCode.UNKNOWN, "下载失败（HTTP ${resp.statusCode}）"),
                 )
                 in 500..599 -> return StepOutcome.Retry("服务器错误（HTTP ${resp.statusCode}）")
                 200, 206 -> {
-                    // 200 = 服务器不支持 Range：删 .part 从头下（只在续传偏移 >0 时发生）。
-                    if (resp.statusCode == 200 && partSize > 0) {
-                        part.delete()
-                    }
                     val contentType = resp.contentType
                     if (contentType != null && !contentType.trim().lowercase().startsWith("image/")) {
                         return StepOutcome.Finish(
                             OneOutcome.Failed(ErrorCode.UNKNOWN, "服务器返回的不是图片（$contentType）"),
                         )
                     }
+                    // 206 起点校验：服务器实际返回的区间起点必须等于
+                    // .part 大小（我们请求的 Range 起点）。对不上说明
+                    // 两段拼起来必坏：删 .part、进度扣回 0、从头重下。
+                    // Content-Range 缺失时跳过（兼容未透传该头的旧实现）。
+                    val range = if (resp.statusCode == 206) parseContentRange(resp.contentRange) else null
+                    if (resp.statusCode == 206 && resp.contentRange != null &&
+                        (range == null || range.first != partSize)
+                    ) {
+                        part.delete()
+                        onPartBytes(0)
+                        return StepOutcome.Retry("服务器返回的续传位置不正确，重新下载")
+                    }
                     val append = resp.statusCode == 206 && partSize > 0
+                    // 200 = 服务器不支持 Range：删 .part 从头下，
+                    // 已计入进度的旧字节同步扣回（绝对值上报 0）。
+                    if (resp.statusCode == 200 && partSize > 0) {
+                        part.delete()
+                        onPartBytes(0)
+                    }
+                    val baseBytes = if (append) partSize else 0L
+                    // 本次响应应写入的字节数：优先 Content-Length，
+                    // 缺失时用 Content-Range 区间长；都未知则不校验长度。
+                    val expectedBytes = resp.contentLength?.takeIf { it >= 0 }
+                        ?: range?.let { (start, end) -> end - start + 1 }
                     return try {
                         val written = copyStream(
                             input = resp.body,
                             part = part,
                             append = append,
                             isCancelled = isCancelled,
-                            onBytes = onBytes,
+                            onWritten = { writtenSoFar -> onPartBytes(baseBytes + writtenSoFar) },
                         )
-                        if (written == null) {
-                            StepOutcome.Finish(OneOutcome.Cancelled)
-                        } else {
-                            val totalBytes = (if (append) partSize else 0L) + written
-                            if (!part.renameTo(target)) {
-                                // 改名失败（如目标突然出现）：删目标再试一次。
-                                target.delete()
-                                if (!part.renameTo(target)) {
-                                    return StepOutcome.Finish(OneOutcome.Failed(ErrorCode.UNKNOWN, "保存文件失败"))
+                        when {
+                            written == null -> StepOutcome.Finish(OneOutcome.Cancelled)
+                            // 200 空体（或续传后总长仍为 0）不是一张图：
+                            // 删空 .part 判失败重试，绝不落空文件冒充完成。
+                            baseBytes + written == 0L -> {
+                                part.delete()
+                                onPartBytes(0)
+                                StepOutcome.Retry("服务器返回空内容，重新下载")
+                            }
+                            expectedBytes != null && written < expectedBytes ->
+                                // 截断：.part 保留，下次 Range 续传补齐；
+                                // 不改名，不冒充完成。
+                                StepOutcome.Retry(
+                                    "下载不完整（已下 ${baseBytes + written} 字节），续传重试",
+                                )
+                            expectedBytes != null && written > expectedBytes -> {
+                                // 超长：.part 内容已不可信（比声明长度还多），
+                                // 删掉从头重下，避免 416 把坏文件当完成。
+                                part.delete()
+                                onPartBytes(0)
+                                StepOutcome.Retry("服务器返回内容长度异常，重新下载")
+                            }
+                            else -> {
+                                val totalBytes = baseBytes + written
+                                if (renamePart(part, target)) {
+                                    StepOutcome.Finish(OneOutcome.Done(totalBytes))
+                                } else {
+                                    StepOutcome.Finish(OneOutcome.Failed(ErrorCode.UNKNOWN, "保存文件失败"))
                                 }
                             }
-                            StepOutcome.Finish(OneOutcome.Done(totalBytes))
                         }
                     } catch (e: IOException) {
                         StepOutcome.Retry("网络错误：${e.message ?: "传输中断"}")
@@ -301,16 +370,37 @@ class ImageDownloader(
         }
     }
 
+    /** .part 改名为正式文件；失败（如目标突然出现）删目标再试一次。 */
+    private fun renamePart(part: File, target: File): Boolean {
+        if (part.renameTo(target)) return true
+        target.delete()
+        return part.renameTo(target)
+    }
+
+    /**
+     * 解析 `Content-Range: bytes <start>-<end>/<total|*>`，返回 (start, end)。
+     * 格式不符（如 416 的 `bytes * /<total>`）返回 null，调用方按起点
+     * 不可信处理。
+     */
+    private fun parseContentRange(header: String?): Pair<Long, Long>? {
+        if (header == null) return null
+        val match = CONTENT_RANGE.matchEntire(header.trim()) ?: return null
+        val start = match.groupValues[1].toLongOrNull() ?: return null
+        val end = match.groupValues[2].toLongOrNull() ?: return null
+        if (end < start) return null
+        return start to end
+    }
+
     /**
      * 流式写盘：每块检查取消；取消返回 null（.part 保留）。
-     * 返回本次写入的字节数。
+     * 返回本次写入的字节数；[onWritten] 上报本次累计写入（非增量）。
      */
     private fun copyStream(
         input: java.io.InputStream,
         part: File,
         append: Boolean,
         isCancelled: () -> Boolean,
-        onBytes: (Long) -> Unit,
+        onWritten: (Long) -> Unit,
     ): Long? {
         val buffer = ByteArray(8192)
         var written = 0L
@@ -321,10 +411,14 @@ class ImageDownloader(
                 if (read < 0) break
                 out.write(buffer, 0, read)
                 written += read
-                onBytes(read.toLong())
+                onWritten(written)
             }
             out.flush()
         }
         return written
+    }
+
+    private companion object {
+        val CONTENT_RANGE = Regex("""bytes\s+(\d+)-(\d+)/(?:\d+|\*)""", RegexOption.IGNORE_CASE)
     }
 }

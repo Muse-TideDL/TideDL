@@ -23,6 +23,7 @@ import com.tidedl.app.NotificationActionReceiver.Companion.NOTIFICATION_ID_KEY
 import com.tidedl.app.NotificationActionReceiver.Companion.TASK_ID_KEY
 import com.tidedl.app.R
 import com.tidedl.app.util.PreferenceUtil.getBoolean
+import java.util.concurrent.ConcurrentHashMap
 
 private const val TAG = "NotificationUtil"
 
@@ -38,6 +39,25 @@ object NotificationUtil {
     private const val DEFAULT_NOTIFICATION_ID = 100
     const val SERVICE_NOTIFICATION_ID = 123
     private lateinit var serviceNotification: Notification
+
+    /**
+     * alpha.14 通知节流记账：notificationId → (上次整数百分比, 上次时刻)。
+     * 进度通知每跳都 notify() 会刷爆通知栏并耗电；口径：整数百分比
+     * 变化或距上次 >=1s 才发（终态/取消/错误走各自函数并清记账，
+     * 强制生效，不受节流影响）。
+     */
+    private val lastProgressNotification =
+        ConcurrentHashMap<Int, Pair<Int, Long>>()
+
+    private fun shouldNotifyProgress(notificationId: Int, progress: Int): Boolean {
+        val now = System.currentTimeMillis()
+        val last = lastProgressNotification[notificationId]
+        if (last != null && last.first == progress && now - last.second < 1_000L) {
+            return false
+        }
+        lastProgressNotification[notificationId] = progress to now
+        return true
+    }
 
     //    private var builder =
     //        NotificationCompat.Builder(context, CHANNEL_ID).setSmallIcon(R.drawable.ic_stat_seal)
@@ -74,6 +94,7 @@ object NotificationUtil {
         text: String? = null,
     ) {
         if (!NOTIFICATION.getBoolean()) return
+        if (!shouldNotifyProgress(notificationId, progress)) return
         val pendingIntent =
             taskId?.let {
                 Intent(context.applicationContext, NotificationActionReceiver::class.java)
@@ -112,6 +133,7 @@ object NotificationUtil {
         intent: PendingIntent? = null,
     ) {
         Log.d(TAG, "finishNotification: ")
+        lastProgressNotification.remove(notificationId)
         notificationManager.cancel(notificationId)
         if (!NOTIFICATION.getBoolean()) return
 
@@ -167,6 +189,7 @@ object NotificationUtil {
     }
 
     fun cancelNotification(notificationId: Int) {
+        lastProgressNotification.remove(notificationId)
         notificationManager.cancel(notificationId)
     }
 
@@ -176,6 +199,7 @@ object NotificationUtil {
         notificationId: Int,
         report: String,
     ) {
+        lastProgressNotification.remove(notificationId)
         if (!NOTIFICATION.getBoolean()) return
 
         val intent =
@@ -219,6 +243,7 @@ object NotificationUtil {
         taskUrl: String,
     ) {
         if (!NOTIFICATION.getBoolean()) return
+        if (!shouldNotifyProgress(notificationId, progress)) return
 
         val intent =
             Intent(context.applicationContext, NotificationActionReceiver::class.java)
@@ -252,6 +277,7 @@ object NotificationUtil {
     }
 
     fun cancelAllNotifications() {
+        lastProgressNotification.clear()
         notificationManager.cancelAll()
     }
 

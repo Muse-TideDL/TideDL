@@ -158,6 +158,8 @@ fun QrScanDialog(
                     modifier =
                         Modifier
                             .fillMaxWidth()
+                            // 半透明衬底：取景画面再亮，标题/关闭按钮也可辨认。
+                            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.8f))
                             .statusBarsPadding()
                             .padding(8.dp),
                 ) {
@@ -171,7 +173,10 @@ fun QrScanDialog(
                         onClick = onDismissRequest,
                         modifier = Modifier.align(Alignment.CenterEnd),
                     ) {
-                        Icon(Icons.Outlined.Close, contentDescription = null)
+                        Icon(
+                            Icons.Outlined.Close,
+                            contentDescription = stringResource(R.string.close),
+                        )
                     }
                 }
                 // 底部提示：扫码说明 / 无链接 / 权限被拒。

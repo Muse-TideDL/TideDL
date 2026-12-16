@@ -436,4 +436,25 @@
     <string name="saved_urls">已儲存的連結</string>
     <string name="add_new_url">新增新連結</string>
     <string name="add_to">新增至 %1$s</string>
+    <string name="tidedl_filter_empty">這個篩選下還沒有任務</string>
+    <string name="tidedl_failed_retry">重試</string>
+    <string name="tidedl_pause">暫停</string>
+    <string name="tidedl_paused">已暫停</string>
+    <string name="tidedl_queued">排隊中</string>
+    <string name="tidedl_delete_task_title">刪除這個任務？</string>
+    <string name="tidedl_delete_task_desc">任務將從佇列移除。已下載檔案保留；未下完的分片留在磁碟，但無法再從佇列續傳。</string>
+    <string name="tidedl_cookie_relogin_hint">可能是登入狀態過期了。去設定 → Cookies 重新登入後再重試</string>
+    <string name="tidedl_history_empty_hint">下載完成的內容會出現在這裡，點開影片可分享或匯出單幀。</string>
+    <string name="tidedl_search_empty">沒有符合的下載記錄</string>
+    <string name="tidedl_format_empty_title">沒有可用格式</string>
+    <string name="tidedl_format_empty_desc">此連結沒有回傳可下載的格式。返回後可嘗試預設下載、檢查登入 Cookie 或更新 yt-dlp 後重試。</string>
+    <string name="tidedl_parse_failed_hint">沒能解析這個連結。請檢查網路；若網站需要登入，去 Cookies 頁重新登入；或更新 yt-dlp 後重試。</string>
+    <string name="tidedl_show_error_details">查看錯誤詳情</string>
+    <string name="tidedl_hide_error_details">收起錯誤詳情</string>
+    <string name="tidedl_frame_reading">正在讀取影片…</string>
+    <string name="tidedl_subscription_url_invalid">只支援 http/https 連結</string>
+    <string name="tidedl_subscription_disabled">已停用</string>
+    <string name="tidedl_playlist_empty_title">這個播放清單沒有項目</string>
+    <string name="tidedl_playlist_empty_desc">返回檢查連結、登入 Cookie 或更新 yt-dlp 後再試。</string>
+    <string name="tidedl_task_list_empty_hint">點右下角 + 用範本執行一條 yt-dlp 指令。</string>
 </resources>

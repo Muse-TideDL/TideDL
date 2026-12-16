@@ -141,6 +141,18 @@ fun FrameExportSheet(
                 ) {
                     val bitmap = preview
                     when {
+                        // 探测期（durationSec<0）不是预览失败：转圈 + 正在读取。
+                        durationSec < 0 -> Column(
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(28.dp))
+                            Text(
+                                text = stringResource(R.string.tidedl_frame_reading),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 8.dp),
+                            )
+                        }
                         bitmap != null -> Image(
                             bitmap = bitmap.asImageBitmap(),
                             contentDescription = null,

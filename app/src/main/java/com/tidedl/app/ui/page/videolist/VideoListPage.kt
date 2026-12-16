@@ -35,6 +35,7 @@ import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.rememberModalBottomSheetState
 import androidx.compose.material3.BottomAppBar
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -137,7 +138,13 @@ private const val TAG = "VideoListPage"
 @Composable
 fun VideoListPage(viewModel: VideoListViewModel = koinViewModel(), onNavigateBack: () -> Unit) {
     val viewState by viewModel.stateFlow.collectAsStateWithLifecycle()
-    val fullVideoList by viewModel.videoListFlow.collectAsStateWithLifecycle(emptyList())
+    // 初始 null = 还在加载，避免首帧闪现「没有下载」空状态。
+    val fullVideoListOrNull by
+        viewModel.videoListFlow.collectAsStateWithLifecycle<List<DownloadedVideoInfo>?>(
+            initialValue = null
+        )
+    val isLoadingHistory = fullVideoListOrNull == null
+    val fullVideoList = fullVideoListOrNull ?: emptyList()
     val searchedVideoList by
         viewModel.searchedVideoListFlow.collectAsStateWithLifecycle(emptyList())
 
@@ -418,8 +425,12 @@ fun VideoListPage(viewModel: VideoListViewModel = koinViewModel(), onNavigateBac
         },
         snackbarHost = { SnackbarHost(hostState = hostState) },
     ) { innerPadding ->
-        if (fullVideoList.isEmpty())
-            Box(modifier = Modifier.fillMaxSize()) {
+        if (isLoadingHistory) {
+            Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+                CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+            }
+        } else if (fullVideoList.isEmpty())
+            Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
                 val painter =
                     rememberVectorPainter(image = DynamicColorImageVectors.videoSteaming())
                 Column(

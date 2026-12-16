@@ -668,4 +668,15 @@
     <string name="tidedl_toggle_view">Toggle grid/list view</string>
     <string name="tidedl_filter_empty">No tasks in this filter yet</string>
     <string name="tidedl_search_empty">No matching downloads</string>
+    <string name="tidedl_format_empty_title">No formats available</string>
+    <string name="tidedl_format_empty_desc">This link returned no downloadable formats. Go back and try preset download, check your sign-in cookies, or update yt-dlp, then retry.</string>
+    <string name="tidedl_parse_failed_hint">Could not parse this link. Check your network, sign in again on the Cookies page if the site needs an account, or update yt-dlp, then retry.</string>
+    <string name="tidedl_show_error_details">Show error details</string>
+    <string name="tidedl_hide_error_details">Hide error details</string>
+    <string name="tidedl_frame_reading">Reading video…</string>
+    <string name="tidedl_subscription_url_invalid">Only http/https links are supported</string>
+    <string name="tidedl_subscription_disabled">Disabled</string>
+    <string name="tidedl_playlist_empty_title">No items in this playlist</string>
+    <string name="tidedl_playlist_empty_desc">Go back and check the link, sign-in cookies, or update yt-dlp, then try again.</string>
+    <string name="tidedl_task_list_empty_hint">Tap + at the bottom right to run a yt-dlp command with a template.</string>
 </resources>

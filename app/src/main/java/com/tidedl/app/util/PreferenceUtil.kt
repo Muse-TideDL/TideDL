@@ -20,7 +20,6 @@ import com.kyant.monet.PaletteStyle
 import com.tencent.mmkv.MMKV
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -28,7 +27,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
@@ -361,16 +359,26 @@ object PreferenceUtil {
     private val List<CommandTemplate>.selectedTemplate: CommandTemplate?
         get() = find { it.id == TEMPLATE_ID.getInt() }
 
+    /**
+     * alpha.14：只读已缓存的模板列表，绝不阻塞、绝不抛异常。
+     *
+     * 旧实现 runBlocking 轮询最多 500ms 等 Room 首帧，调用点在 UI
+     * （TaskListPage/DownloadSettingsDialog/DownloadDialogV2 的
+     * mutableStateOf 初值，主线程），冷启动点开即卡半秒，超时还抛
+     * NoSuchElementException 崩页面。签名非空且 UI 调用点不改
+     * （另一路负责），故未就绪时回退顺序：已选模板 → 缓存列表首个
+     * → 空模板对象（id 沿用 TEMPLATE_ID、内容为空）。
+     *
+     * 取舍：极端情况下（DB 首帧未到且用户立刻执行自定义命令）
+     * 可能拿到空模板执行出空命令——但 templateListStateFlow 是
+     * Eagerly 启动的，App 启动后首帧通常毫秒级到达，UI 打开时
+     * 基本已就绪；用这个小概率换主线程永不阻塞/不崩。
+     */
     fun getTemplate(): CommandTemplate {
-        var template: CommandTemplate? = null
-        runBlocking {
-            for (cnt in 1..5) {
-                template = templateListStateFlow.value.selectedTemplate
-                if (template != null) return@runBlocking
-                delay(100)
-            }
-        }
-        return template ?: throw NoSuchElementException()
+        val cached = templateListStateFlow.value
+        return cached.selectedTemplate
+            ?: cached.firstOrNull()
+            ?: CommandTemplate(id = TEMPLATE_ID.getInt(), name = "", template = "")
     }
 
     suspend fun initializeTemplateSample() {

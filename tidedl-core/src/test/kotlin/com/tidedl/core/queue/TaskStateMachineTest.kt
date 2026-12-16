@@ -36,16 +36,28 @@ object TaskStateMachineTest {
         h.check("CANCELLED → QUEUED 非法（终态）", TaskStateMachine.transition(sampleTask(TaskStatus.CANCELLED), TaskStatus.QUEUED).isFailure)
         h.check("FAILED → COMPLETED 非法", TaskStateMachine.transition(sampleTask(TaskStatus.FAILED), TaskStatus.COMPLETED).isFailure)
 
-        // 辅助方法
+        // 辅助方法：手动重试不受 maxRetries 限制（上限只管自动重试），
+        // 且 retryCount 归零、重新获得一整轮自动重试额度。
         val failed = sampleTask(TaskStatus.FAILED, retryCount = 1)
+            .copy(errorMessage = "网络错误", errorCode = "NETWORK")
         val retried = TaskStateMachine.retry(failed)
-        h.check("重试成功", retried.isSuccess)
-        h.eq("重试后状态 QUEUED", TaskStatus.QUEUED, retried.getOrNull()?.status)
-        h.eq("重试后计数 +1", 2, retried.getOrNull()?.retryCount)
-        h.eq("重试后错误清空", null, retried.getOrNull()?.errorMessage)
+        h.check("手动重试成功", retried.isSuccess)
+        h.eq("手动重试后状态 QUEUED", TaskStatus.QUEUED, retried.getOrNull()?.status)
+        h.eq("手动重试后计数归零", 0, retried.getOrNull()?.retryCount)
+        h.eq("手动重试后错误清空", null, retried.getOrNull()?.errorMessage)
+        h.eq("手动重试后错误码清空", null, retried.getOrNull()?.errorCode)
 
         val exhausted = sampleTask(TaskStatus.FAILED, retryCount = 3, maxRetries = 3)
-        h.check("达重试上限后重试失败", TaskStateMachine.retry(exhausted).isFailure)
+        h.check("自动重试额度耗尽时 canAutoRetry=false", !exhausted.canAutoRetry)
+        val manualAfterExhausted = TaskStateMachine.retry(exhausted)
+        h.check("达自动重试上限后手动重试仍成功", manualAfterExhausted.isSuccess)
+        h.eq("上限后手动重试计数归零", 0, manualAfterExhausted.getOrNull()?.retryCount)
+        h.check(
+            "上限后手动重试恢复自动重试额度",
+            manualAfterExhausted.getOrNull()?.canAutoRetry == true,
+        )
+        val wayOver = sampleTask(TaskStatus.FAILED, retryCount = 99, maxRetries = 3)
+        h.check("计数远超上限手动重试仍成功", TaskStateMachine.retry(wayOver).isSuccess)
         h.check("非 FAILED 任务重试失败", TaskStateMachine.retry(sampleTask(TaskStatus.QUEUED)).isFailure)
 
         val completed = TaskStateMachine.complete(sampleTask(TaskStatus.DOWNLOADING), "/storage/video.mp4")
@@ -92,6 +104,89 @@ object TaskStateMachineTest {
         h.eq("保持暂停 1 个", listOf("r2"), report.keptPausedIds)
         h.eq("保持失败 1 个", listOf("r3"), report.keptFailedIds)
         h.eq("恢复后 r1 状态 QUEUED", TaskStatus.QUEUED, store2.getById("r1")?.status)
+
+        // forget：删除运行中任务回收名额并通知，排队者可被启动。
+        run {
+            val store3 = InMemoryTaskStore()
+            val scheduler3 = InMemoryQueueScheduler(store3, maxConcurrent = 1)
+            var taskChanged = 0
+            var queueChanged = 0
+            var lastActive = -1
+            scheduler3.addListener(object : QueueListener {
+                override fun onTaskChanged(task: DownloadTask) { taskChanged++ }
+                override fun onQueueChanged(activeCount: Int, queuedCount: Int) {
+                    queueChanged++
+                    lastActive = activeCount
+                }
+            })
+            scheduler3.enqueue(sampleTask(TaskStatus.QUEUED).copy(id = "f1"))
+            scheduler3.enqueue(sampleTask(TaskStatus.QUEUED).copy(id = "f2"))
+            h.eq("forget 前启动 f1", "f1", scheduler3.takeNext()?.id)
+            h.eq("forget 前名额占满", 1, scheduler3.activeCount())
+            h.eq("名额满时 f2 不能启动", null, scheduler3.takeNext()?.id)
+            val queueChangedBefore = queueChanged
+            // 模拟 app 删除：先删任务行，再 forget 回收名额。
+            store3.deleteById("f1")
+            scheduler3.forget("f1")
+            h.eq("forget 后名额回收", 0, scheduler3.activeCount())
+            h.check("forget 通知队列变化", queueChanged > queueChangedBefore)
+            h.eq("forget 通知时 activeCount 已回收", 0, lastActive)
+            h.eq("forget 后排队者可启动", "f2", scheduler3.takeNext()?.id)
+            // 重复 forget / forget 不存在任务：安全空操作，不误伤名额。
+            scheduler3.forget("f1")
+            scheduler3.forget("不存在")
+            h.eq("重复 forget 不误伤在跑名额", 1, scheduler3.activeCount())
+            h.check("forget 期间有任务变化通知", taskChanged > 0)
+        }
+
+        // onTaskFinished 非法迁移不释放名额；合法迁移才释放。
+        run {
+            val store4 = InMemoryTaskStore()
+            val scheduler4 = InMemoryQueueScheduler(store4, maxConcurrent = 1)
+            var notified = 0
+            scheduler4.addListener(object : QueueListener {
+                override fun onTaskChanged(task: DownloadTask) { notified++ }
+                override fun onQueueChanged(activeCount: Int, queuedCount: Int) { notified++ }
+            })
+            scheduler4.enqueue(sampleTask(TaskStatus.QUEUED).copy(id = "x1"))
+            scheduler4.enqueue(sampleTask(TaskStatus.QUEUED).copy(id = "x2"))
+            h.eq("非法迁移测试启动 x1", "x1", scheduler4.takeNext()?.id)
+            // store 状态被外部改成 QUEUED（与 activeIds 脱节）后收到完成
+            // 回调：QUEUED → COMPLETED 非法，不得释放名额/落盘/通知。
+            store4.upsert(store4.getById("x1")!!.copy(status = TaskStatus.QUEUED))
+            val notifiedBefore = notified
+            scheduler4.onTaskFinished("x1", "/tmp/x.mp4", null, null)
+            h.eq("非法完成回调不释放名额", 1, scheduler4.activeCount())
+            h.eq("非法完成回调不改状态", TaskStatus.QUEUED, store4.getById("x1")?.status)
+            h.eq("非法完成回调不通知", notifiedBefore, notified)
+            // 状态恢复为 DOWNLOADING 后合法完成：释放名额并通知。
+            store4.upsert(store4.getById("x1")!!.copy(status = TaskStatus.DOWNLOADING))
+            scheduler4.onTaskFinished("x1", "/tmp/x.mp4", null, null)
+            h.eq("合法完成释放名额", 0, scheduler4.activeCount())
+            h.eq("合法完成状态 COMPLETED", TaskStatus.COMPLETED, store4.getById("x1")?.status)
+            h.check("合法完成有通知", notified > notifiedBefore)
+            h.eq("合法完成后排队者可启动", "x2", scheduler4.takeNext()?.id)
+        }
+
+        // onProgress 只更新 store、不通知（防泵风暴）。
+        run {
+            val store5 = InMemoryTaskStore()
+            val scheduler5 = InMemoryQueueScheduler(store5, maxConcurrent = 1)
+            var notified = 0
+            scheduler5.addListener(object : QueueListener {
+                override fun onTaskChanged(task: DownloadTask) { notified++ }
+                override fun onQueueChanged(activeCount: Int, queuedCount: Int) { notified++ }
+            })
+            scheduler5.enqueue(sampleTask(TaskStatus.QUEUED).copy(id = "p1"))
+            scheduler5.takeNext()
+            val notifiedBefore = notified
+            scheduler5.onProgress("p1", downloadedBytes = 500, totalBytes = 1000, progress = 0.5f)
+            scheduler5.onProgress("p1", downloadedBytes = 800, totalBytes = 1000, progress = 0.8f)
+            h.eq("onProgress 不触发任何通知", notifiedBefore, notified)
+            h.eq("onProgress 仍更新进度", 0.8f, store5.getById("p1")?.progress)
+            h.eq("onProgress 仍更新已下字节", 800L, store5.getById("p1")?.downloadedBytes)
+            h.eq("onProgress 不影响名额", 1, scheduler5.activeCount())
+        }
         return h.report()
     }
 }

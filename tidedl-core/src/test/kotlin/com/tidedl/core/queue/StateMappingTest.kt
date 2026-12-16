@@ -64,9 +64,14 @@ object StateMappingTest {
             StateMapping.toTaskStatus(canceledDownload, SealReadContext(pausedMarker = false)),
         )
         h.eq(
-            "Canceled(FetchInfo)+暂停标记仍 → CANCELLED（暂停只针对下载）",
-            TaskStatus.CANCELLED,
+            "Canceled(FetchInfo)+暂停标记 → PAUSED（解析阶段暂停也是暂停）",
+            TaskStatus.PAUSED,
             StateMapping.toTaskStatus(canceledFetch, SealReadContext(pausedMarker = true)),
+        )
+        h.eq(
+            "Canceled(FetchInfo)无暂停标记 → CANCELLED",
+            TaskStatus.CANCELLED,
+            StateMapping.toTaskStatus(canceledFetch, SealReadContext(pausedMarker = false)),
         )
 
         // ---- 写方向：6 态 → Seal 7 态 ----
@@ -146,6 +151,24 @@ object StateMappingTest {
             StateMapping.applySealState(
                 TaskStatus.DOWNLOADING,
                 canceledDownload,
+                SealReadContext(pausedMarker = true),
+            ).getOrNull(),
+        )
+        h.eq(
+            "DOWNLOADING + Canceled(FetchInfo)+暂停标记 → PAUSED（解析阶段暂停）",
+            TaskStatus.PAUSED,
+            StateMapping.applySealState(
+                TaskStatus.DOWNLOADING,
+                canceledFetch,
+                SealReadContext(pausedMarker = true),
+            ).getOrNull(),
+        )
+        h.eq(
+            "PAUSED + Canceled(FetchInfo)+暂停标记 → PAUSED（回调重放无操作）",
+            TaskStatus.PAUSED,
+            StateMapping.applySealState(
+                TaskStatus.PAUSED,
+                canceledFetch,
                 SealReadContext(pausedMarker = true),
             ).getOrNull(),
         )

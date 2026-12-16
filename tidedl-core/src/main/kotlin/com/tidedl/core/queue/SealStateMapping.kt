@@ -27,8 +27,9 @@ package com.tidedl.core.queue
  *    进度保留在 Room）+ Room 侧记 PAUSED。适配器读回 V2 的 `Canceled` 时，
  *    必须先查 Room 的 PAUSED 标记（[SealReadContext.pausedMarker]），再决定
  *    读成 PAUSED 还是 CANCELLED；**不得把 `Canceled` 无条件读成 CANCELLED**，
- *    否则暂停会被显示成取消。注意：只有 `action == Download` 的取消才可能是
- *    暂停；`action == FetchInfo` 的取消与暂停无关，一律读成 CANCELLED。
+ *    否则暂停会被显示成取消。暂停标记为真时不论 `action` 是 Download 还是
+ *    FetchInfo 都读 PAUSED：用户在解析（FetchInfo）阶段点暂停，执行同样以
+ *    Canceled(FetchInfo) 收尾，按 action 区分会把这次暂停误读成取消。
  * 2. ReadyWithInfo 的“已有信息”标记：6 态里没有位置，映射为 QUEUED 时须附带
  *    标记（[SealReadContext.hasInfo]）。标记丢失的后果只是重跑一次 `fetchInfo`
  *    （多一次探查），不是错误，但不得因此把任务标成 FAILED。
@@ -100,8 +101,8 @@ object StateMapping {
      *   标记由调用方另行保存，本函数返回值里无法表达——标记丢失只多跑一次探查）。
      * - FetchingInfo / Running → DOWNLOADING。
      * - Error → FAILED；Completed → COMPLETED。
-     * - Canceled → PAUSED（仅当 `action == Download` 且 [SealReadContext.pausedMarker]
-     *   为真）或 CANCELLED（其他所有情况）。
+     * - Canceled → PAUSED（[SealReadContext.pausedMarker] 为真时，不论
+     *   `action` 是 FetchInfo 还是 Download）或 CANCELLED（无暂停标记时）。
      */
     fun toTaskStatus(
         state: SealDownloadState,
@@ -113,7 +114,7 @@ object StateMapping {
             SealDownloadState.ReadyWithInfo -> TaskStatus.QUEUED
             is SealDownloadState.Running -> TaskStatus.DOWNLOADING
             is SealDownloadState.Canceled ->
-                if (state.action == SealRestartableAction.Download && context.pausedMarker) {
+                if (context.pausedMarker) {
                     TaskStatus.PAUSED
                 } else {
                     TaskStatus.CANCELLED

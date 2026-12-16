@@ -26,7 +26,12 @@ import com.tidedl.core.engine.ProgressListener
  *   调度器只负责回传进度数据。
  */
 
-/** 调度器回调：UI / 前台服务订阅任务变化（状态、进度）用。 */
+/**
+ * 调度器回调：UI / 前台服务订阅任务**状态**变化用。
+ * 进度更新（[QueueScheduler.onProgress]）不触发本回调：进度不是状态变更，
+ * 每次进度都通知会让订阅方反复泵队列（泵风暴）；进度展示走 store 的
+ * 持久化数据流（如 Room Flow），不走这里。
+ */
 interface QueueListener {
     fun onTaskChanged(task: DownloadTask)
     fun onQueueChanged(activeCount: Int, queuedCount: Int)
@@ -44,7 +49,16 @@ interface QueueScheduler {
     fun takeNext(): DownloadTask?
     /** 引擎执行结束后的回调：成功写 outputPath，失败写 errorCode/message。 */
     fun onTaskFinished(taskId: String, outputPath: String?, errorCode: String?, errorMessage: String?)
+    /** 只更新进度并落 store，不通知 [QueueListener]（见其注释）。 */
     fun onProgress(taskId: String, downloadedBytes: Long, totalBytes: Long?, progress: Float)
+
+    /**
+     * 忘记一个任务（删除任务时调用）：清掉它占用的并发名额并通知队列变化，
+     * 让排队任务能被泵启动。任务行本身的删除由调用方负责（store / Room），
+     * 本方法只回收调度器内部记账；任务不在运行中（或已不存在）时为空操作
+     * 加一次队列变化通知，重复调用安全。
+     */
+    fun forget(taskId: String)
     fun activeCount(): Int
     fun queuedCount(): Int
     fun addListener(listener: QueueListener)
@@ -102,15 +116,19 @@ class InMemoryQueueScheduler(
         tasks.map { enqueue(it) }
 
     override fun pause(taskId: String): Result<DownloadTask> =
-        mutate(taskId) { TaskStateMachine.pause(it) }
-            .onSuccess { activeIds.remove(taskId) }
+        // 名额先回收再通知：订阅方收到通知立刻泵队列时，activeCount
+        // 必须已经反映释放后的值，否则泵看到名额仍满、本轮不启动排队者。
+        mutate(taskId, beforeNotify = { activeIds.remove(taskId) }) {
+            TaskStateMachine.pause(it)
+        }
 
     override fun resume(taskId: String): Result<DownloadTask> =
         mutate(taskId) { TaskStateMachine.resume(it) }
 
     override fun cancel(taskId: String): Result<DownloadTask> =
-        mutate(taskId) { TaskStateMachine.cancel(it) }
-            .onSuccess { activeIds.remove(taskId) }
+        mutate(taskId, beforeNotify = { activeIds.remove(taskId) }) {
+            TaskStateMachine.cancel(it)
+        }
 
     override fun retry(taskId: String): Result<DownloadTask> =
         mutate(taskId) { TaskStateMachine.retry(it) }
@@ -138,7 +156,6 @@ class InMemoryQueueScheduler(
         errorMessage: String?,
     ) {
         val task = store.getById(taskId) ?: return
-        activeIds.remove(taskId)
         val updated = when {
             outputPath != null ->
                 TaskStateMachine.complete(task, outputPath).getOrNull()
@@ -148,7 +165,13 @@ class InMemoryQueueScheduler(
                     // 这里不自动重入队，避免失败循环烧流量。UI 提供“重试”按钮。
                     ?.let { it }
             else -> TaskStateMachine.cancel(task).getOrNull()
-        } ?: return
+        }
+        // 非法迁移（如 store 里已是 PAUSED/QUEUED 却收到完成回调）时
+        // 不释放名额、不落盘、不通知：任务的真实状态没变，它占的名额
+        // 也不能凭一次对不上的回调被回收，否则并发记账与状态脱节。
+        // 名额的正当回收路径是 pause/cancel/forget/迁移成功。
+        if (updated == null) return
+        activeIds.remove(taskId)
         store.upsert(updated)
         notifyChanged(updated)
     }
@@ -162,8 +185,22 @@ class InMemoryQueueScheduler(
             progress = progress.coerceIn(0f, 1f),
             updatedAtMillis = nowMillis(),
         )
+        // 只落 store、不 notifyChanged：进度不是状态变更，通知会让
+        // 订阅方每次进度都刷新快照 + 泵队列（泵风暴）。进度展示
+        // 依赖 store 的数据流（Room Flow），不依赖 QueueListener。
         store.upsert(updated)
-        notifyChanged(updated)
+    }
+
+    override fun forget(taskId: String) {
+        activeIds.remove(taskId)
+        val task = store.getById(taskId)
+        if (task != null) {
+            notifyChanged(task)
+        } else {
+            // 任务行已被调用方删掉：没有任务对象可发 onTaskChanged，
+            // 但名额已回收，必须发队列变化让订阅方泵启动排队者。
+            notifyQueueChanged()
+        }
     }
 
     override fun activeCount(): Int = activeIds.size
@@ -200,11 +237,15 @@ class InMemoryQueueScheduler(
 
     private fun mutate(
         taskId: String,
+        beforeNotify: () -> Unit = {},
         change: (DownloadTask) -> Result<DownloadTask>,
     ): Result<DownloadTask> {
         val task = store.getById(taskId)
             ?: return Result.failure(NoSuchElementException("任务不存在：$taskId"))
         return change(task).onSuccess {
+            // beforeNotify 只在迁移成功时跑（如回收名额），且在通知前，
+            // 让订阅方泵队列时看到的是迁移后的记账。
+            beforeNotify()
             store.upsert(it)
             notifyChanged(it)
         }
@@ -212,6 +253,10 @@ class InMemoryQueueScheduler(
 
     private fun notifyChanged(task: DownloadTask) {
         listeners.toList().forEach { it.onTaskChanged(task) }
+        notifyQueueChanged()
+    }
+
+    private fun notifyQueueChanged() {
         listeners.toList().forEach { it.onQueueChanged(activeIds.size, queuedCount()) }
     }
 }

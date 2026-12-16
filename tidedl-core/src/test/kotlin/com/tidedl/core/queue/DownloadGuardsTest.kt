@@ -14,6 +14,7 @@ object DownloadGuardsTest {
         val h = TestHarness("DownloadGuardsTest")
         failedLinkTests(h)
         duplicateTests(h)
+        identityTests(h)
         quickPlanTests(h)
         return h.report()
     }
@@ -72,6 +73,41 @@ object DownloadGuardsTest {
             "无值参数保留、敏感无值参数删除",
             "https://example.com/a?flag",
             FailedLinkPolicy.sanitizeUrl("https://example.com/a?flag&cookie"),
+        )
+        // --- sanitizeUrl：含空白也脱敏（取首个 URL token，绝不原样返回） ---
+        h.eq(
+            "首尾空白的链接照常脱敏",
+            "https://example.com/a?x=1",
+            FailedLinkPolicy.sanitizeUrl("  https://example.com/a?x=1&token=sekret \n"),
+        )
+        h.eq(
+            "分享文案混链接只留脱敏后链接",
+            "https://example.com/a?x=1",
+            FailedLinkPolicy.sanitizeUrl("看看这个 https://example.com/a?x=1&token=sekret 好看"),
+        )
+        h.eq(
+            "链接后跟说明文字不带 token 落盘",
+            "https://example.com/a",
+            FailedLinkPolicy.sanitizeUrl("https://example.com/a?auth=sekret 下载失败了"),
+        )
+        h.check(
+            "换行分隔时 token 不残留",
+            "sekret" !in FailedLinkPolicy.sanitizeUrl(
+                "失败链接：\nhttps://user:p4ss@example.com/a?token=sekret#access_token=sekret2\n请重试",
+            ),
+        )
+        h.eq(
+            "多链接取首个并脱敏",
+            "https://example.com/a",
+            FailedLinkPolicy.sanitizeUrl(
+                "https://example.com/a?token=one https://example.com/b?token=two",
+            ),
+        )
+        h.eq("纯空白输入返回空串", "", FailedLinkPolicy.sanitizeUrl("  \n\t "))
+        h.eq(
+            "只有 query 的输入不带出 token",
+            "",
+            FailedLinkPolicy.sanitizeUrl("?token=sekret"),
         )
         val illegal = "不是链接 " + "x".repeat(3000)
         h.eq(
@@ -325,6 +361,93 @@ object DownloadGuardsTest {
             "无重复时 findMatch 为 null",
             null,
             DuplicatePolicy.findMatch(candidate(), listOf(existing(status = TaskStatus.FAILED))),
+        )
+    }
+
+    // ------------------------------------------------------------------
+    private fun identityTests(h: TestHarness) {
+        fun task(
+            id: String = "t1",
+            normalizedUrl: String = "https://www.youtube.com/playlist?list=PL1",
+            engine: EngineId = EngineId.YTDLP,
+            type: MediaKind = MediaKind.PLAYLIST,
+            formatId: String? = null,
+            playlistIndex: Int? = 3,
+        ) = DownloadTask(
+            id = id,
+            sourceUrl = normalizedUrl,
+            normalizedUrl = normalizedUrl,
+            engine = engine,
+            type = type,
+            selectedFormatId = formatId,
+            playlistIndex = playlistIndex,
+        )
+
+        h.check("全维度相同是同一下载", isSameDownloadIdentity(task(), task(id = "t2")))
+        h.check(
+            "播放列表不同 index 不是同一下载",
+            !isSameDownloadIdentity(task(), task(playlistIndex = 4)),
+        )
+        h.check(
+            "播放列表 index 有无不同不是同一下载",
+            !isSameDownloadIdentity(task(), task(playlistIndex = null)),
+        )
+        h.check(
+            "视频与音频不是同一下载",
+            !isSameDownloadIdentity(
+                task(type = MediaKind.VIDEO, playlistIndex = null),
+                task(type = MediaKind.AUDIO, playlistIndex = null),
+            ),
+        )
+        h.check(
+            "不同格式不是同一下载",
+            !isSameDownloadIdentity(task(formatId = "137+140"), task(formatId = "136+140")),
+        )
+        h.check(
+            "预设与指定格式不是同一下载",
+            !isSameDownloadIdentity(task(formatId = null), task(formatId = "137+140")),
+        )
+        h.check(
+            "预设 null 与空白视为同为预设",
+            isSameDownloadIdentity(task(formatId = null), task(formatId = "  ")),
+        )
+        h.check(
+            "不同引擎不是同一下载",
+            !isSameDownloadIdentity(task(), task(engine = EngineId.NATIVE_IMAGE)),
+        )
+        h.check(
+            "不同链接不是同一下载",
+            !isSameDownloadIdentity(
+                task(),
+                task(normalizedUrl = "https://www.youtube.com/playlist?list=PL2"),
+            ),
+        )
+        h.check(
+            "空链接相等也不算同一下载",
+            !isSameDownloadIdentity(task(normalizedUrl = ""), task(normalizedUrl = "")),
+        )
+
+        // 候选/已有视图版口径一致。
+        h.check(
+            "候选与已有全同是同一下载",
+            isSameDownloadIdentity(
+                candidate(formatId = "137+140").copy(playlistIndex = 3),
+                existing(formatId = "137+140").copy(playlistIndex = 3),
+            ),
+        )
+        h.check(
+            "候选与已有 index 不同不是同一下载",
+            !isSameDownloadIdentity(
+                candidate().copy(playlistIndex = 3),
+                existing().copy(playlistIndex = 4),
+            ),
+        )
+        h.check(
+            "候选视频与已有音频不是同一下载",
+            !isSameDownloadIdentity(
+                candidate(type = MediaKind.VIDEO),
+                existing(type = MediaKind.AUDIO),
+            ),
         )
     }
 

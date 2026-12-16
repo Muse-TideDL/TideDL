@@ -10,6 +10,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -36,6 +37,7 @@ import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.Subtitles
 import androidx.compose.material3.AlertDialog
@@ -74,6 +76,8 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -155,7 +159,37 @@ fun FormatPage(
     /** 预览模型（带图片勾选状态）；无则图片子任务无法生成请求列表。 */
     previewModel: PreviewModel? = null,
 ) {
-    if (videoInfo.formats.isNullOrEmpty()) return
+    if (videoInfo.formats.isNullOrEmpty()) {
+        // 空格式不再整页空白：说明原因并给返回入口。
+        Column(
+            modifier = modifier.fillMaxSize().padding(horizontal = 24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.ErrorOutline,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(48.dp),
+            )
+            Text(
+                text = stringResource(R.string.tidedl_format_empty_title),
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.padding(top = 16.dp),
+            )
+            Text(
+                text = stringResource(R.string.tidedl_format_empty_desc),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(top = 8.dp),
+            )
+            Button(onClick = onNavigateBack, modifier = Modifier.padding(top = 24.dp)) {
+                Text(stringResource(R.string.back))
+            }
+        }
+        return
+    }
     val audioOnly = EXTRACT_AUDIO.getBoolean()
     val mergeAudioStream = MERGE_MULTI_AUDIO_STREAM.getBoolean()
     val subtitleLanguageRegex = SUBTITLE_LANGUAGE.getString()
@@ -504,8 +538,6 @@ private fun FormatPageImpl(
         }
     }
 
-    val isFabExpanded by remember { derivedStateOf { lazyGridState.firstVisibleItemIndex > 0 } }
-
     val selectedSubtitles = remember {
         mutableStateListOf<String>().apply { addAll(selectedSubtitleCodes) }
     }
@@ -531,10 +563,12 @@ private fun FormatPageImpl(
             )
         },
         floatingActionButton = {
+            // FAB 常驻：无选中时禁用态（灰底 + disabled 语义 + 点击无动作），
+            // 文字标签常显，未展开/读屏时图标带 start_download 名称。
             val isFormatSelected = isSuggestedFormatSelected || formatList.isNotEmpty()
-            if (isFormatSelected) {
-                ExtendedFloatingActionButton(
+            ExtendedFloatingActionButton(
                     onClick = {
+                        if (!isFormatSelected) return@ExtendedFloatingActionButton
                         onDownloadPressed(
                             FormatConfig(
                                 formatList = formatList,
@@ -555,18 +589,29 @@ private fun FormatPageImpl(
                             )
                         )
                     },
-                    modifier = Modifier.padding(12.dp),
+                    modifier = Modifier.padding(12.dp).semantics {
+                        if (!isFormatSelected) disabled()
+                    },
+                    containerColor = if (isFormatSelected) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surfaceVariant
+                    },
+                    contentColor = if (isFormatSelected) {
+                        MaterialTheme.colorScheme.onPrimaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
                     icon = {
                         Icon(
                             imageVector = Icons.Outlined.FileDownload,
-                            contentDescription = null,
+                            contentDescription = stringResource(R.string.start_download),
                             modifier = Modifier.size(24.dp),
                         )
                     },
                     text = { Text(stringResource(R.string.start_download)) },
-                    expanded = isFabExpanded,
+                    expanded = true,
                 )
-            }
         },
         floatingActionButtonPosition = FabPosition.End,
     ) { paddingValues ->
@@ -631,6 +676,7 @@ private fun FormatPageImpl(
                     AnimatedVisibility(visible = isClippingVideo) {
                         Row(
                             modifier = Modifier.fillMaxWidth()
+                                .toggleable(value = clipPrecise) { clipPrecise = it }
                                 .padding(horizontal = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -648,6 +694,7 @@ private fun FormatPageImpl(
                             androidx.compose.material3.Checkbox(
                                 checked = clipPrecise,
                                 onCheckedChange = { clipPrecise = it },
+                                modifier = Modifier.clearAndSetSemantics {},
                             )
                         }
                     }
@@ -678,6 +725,7 @@ private fun FormatPageImpl(
                     if (!audioOnly) {
                         Row(
                             modifier = Modifier.fillMaxWidth()
+                                .toggleable(value = burnSubtitle) { burnSubtitle = it }
                                 .padding(horizontal = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -695,6 +743,7 @@ private fun FormatPageImpl(
                             androidx.compose.material3.Checkbox(
                                 checked = burnSubtitle,
                                 onCheckedChange = { burnSubtitle = it },
+                                modifier = Modifier.clearAndSetSemantics {},
                             )
                         }
                     }
@@ -1013,6 +1062,7 @@ private fun RenameDialog(
                     modifier = Modifier.padding(horizontal = 24.dp),
                     value = filename,
                     onValueChange = { filename = it },
+                    singleLine = true,
                     label = { Text(text = stringResource(id = R.string.tidedl_rename_stem)) },
                     supportingText = {
                         Column {
@@ -1037,7 +1087,7 @@ private fun RenameDialog(
                             Text(stringResource(R.string.tidedl_rename_image_note))
                         }
                     },
-                    trailingIcon = { if (filename == initialValue) ClearButton { filename = "" } },
+                    trailingIcon = { if (filename.isNotEmpty()) ClearButton { filename = "" } },
                 )
             }
         },

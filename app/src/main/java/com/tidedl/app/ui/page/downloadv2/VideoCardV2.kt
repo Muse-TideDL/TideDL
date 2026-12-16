@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.outlined.Cancel
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Error
 import androidx.compose.material.icons.rounded.Pause
@@ -452,7 +453,26 @@ fun ListItemStateText(
                 }
             }
         Row(modifier = modifier, verticalAlignment = Alignment.CenterVertically) {
-            when (downloadState) {
+            // 图标与文案同口径：Room 暂停静止 Pause、排队时钟，
+            // 不再暂停显取消图标 / 排队转圈。
+            when {
+                roomStatus == TaskStatus.PAUSED -> {
+                    Icon(
+                        imageVector = Icons.Rounded.Pause,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = sizeModifier,
+                    )
+                }
+                roomStatus == TaskStatus.QUEUED -> {
+                    Icon(
+                        imageVector = Icons.Outlined.Schedule,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = sizeModifier,
+                    )
+                }
+                else -> when (downloadState) {
                 is Canceled -> {
                     Icon(
                         imageVector = Icons.Outlined.Cancel,
@@ -490,6 +510,7 @@ fun ListItemStateText(
                         modifier = sizeModifier,
                         strokeWidth = 2.5.dp,
                     )
+                }
                 }
             }
 
@@ -532,11 +553,20 @@ private fun CardItemStateText(
             }
         }
     Row(modifier = modifier, verticalAlignment = Alignment.CenterVertically) {
-        if (downloadState is Error) {
+        val stateIcon = when {
+            roomStatus == TaskStatus.PAUSED -> Icons.Rounded.Pause
+            roomStatus == TaskStatus.QUEUED -> Icons.Outlined.Schedule
+            downloadState is Error -> Icons.Rounded.Error
+            else -> null
+        }
+        if (stateIcon != null) {
             Icon(
-                imageVector = Icons.Rounded.Error,
+                imageVector = stateIcon,
                 contentDescription = null,
-                tint = errorColor,
+                tint = if (downloadState is Error &&
+                    roomStatus != TaskStatus.PAUSED &&
+                    roomStatus != TaskStatus.QUEUED
+                ) errorColor else contentColor,
                 modifier = Modifier.size(12.dp),
             )
             Spacer(Modifier.width(4.dp))
@@ -580,12 +610,20 @@ fun ActionButton(
         Idle -> {
             // 第九轮：暂停图标做实——Room 任务点按暂停（进度保留）；
             // 未映射任务（自定义命令）无暂停语义，保持取消。
-            ProgressButton(modifier = modifier, progress = -1f) {
+            ProgressButton(
+                modifier = modifier,
+                progress = -1f,
+                isPauseAction = roomStatus != null,
+            ) {
                 onActionPost(if (roomStatus != null) UiAction.Pause else UiAction.Cancel)
             }
         }
         is Running -> {
-            ProgressButton(modifier = modifier, progress = downloadState.progress) {
+            ProgressButton(
+                modifier = modifier,
+                progress = downloadState.progress,
+                isPauseAction = roomStatus != null,
+            ) {
                 onActionPost(if (roomStatus != null) UiAction.Pause else UiAction.Cancel)
             }
         }
@@ -674,7 +712,12 @@ private fun PlayVideoButton(modifier: Modifier = Modifier, onClick: () -> Unit) 
 }
 
 @Composable
-private fun ProgressButton(modifier: Modifier = Modifier, progress: Float, onClick: () -> Unit) {
+private fun ProgressButton(
+    modifier: Modifier = Modifier,
+    progress: Float,
+    isPauseAction: Boolean = true,
+    onClick: () -> Unit,
+) {
     val animatedProgress by
         animateFloatAsState(
             progress,
@@ -690,7 +733,10 @@ private fun ProgressButton(modifier: Modifier = Modifier, progress: Float, onCli
                 .clip(CircleShape)
                 .drawBehind { drawCircle(background) }
                 .clickable(
-                    onClickLabel = stringResource(R.string.tidedl_paused),
+                    // 标签按实际动作：Room 任务暂停，未映射任务取消。
+                    onClickLabel = stringResource(
+                        if (isPauseAction) R.string.tidedl_pause else R.string.cancel
+                    ),
                     role = androidx.compose.ui.semantics.Role.Button,
                     onClick = onClick,
                 )
@@ -711,8 +757,10 @@ private fun ProgressButton(modifier: Modifier = Modifier, progress: Float, onCli
             )
         }
         Icon(
-            imageVector = Icons.Rounded.Pause,
-            contentDescription = null,
+            imageVector = if (isPauseAction) Icons.Rounded.Pause else Icons.Outlined.Cancel,
+            contentDescription = stringResource(
+                if (isPauseAction) R.string.tidedl_pause else R.string.cancel
+            ),
             modifier = Modifier.align(Alignment.Center).size(IconSize),
             tint = ActionButtonContentColor,
         )

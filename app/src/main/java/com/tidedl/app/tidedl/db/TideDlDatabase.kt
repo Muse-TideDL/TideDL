@@ -54,8 +54,21 @@ import com.tidedl.core.router.MediaKind
 @Entity(
     tableName = "download_tasks",
     indices = [
+        // alpha.14：唯一索引扩到去重身份全维度。旧索引只有
+        // (normalizedUrl, engine, selectedFormatId)，播放列表各条
+        // 同 URL 同格式时 upsert REPLACE 会互相吞行（Adapter 层
+        // 去重修好也救不回来）。加 type/playlistIndex/
+        // extractAudioOverride 后各条独立；NULL 列在 SQLite 唯一
+        // 索引中互不相等，普通任务仍靠 Adapter 应用层去重。
         Index(
-            value = ["normalizedUrl", "engine", "selectedFormatId"],
+            value = [
+                "normalizedUrl",
+                "engine",
+                "type",
+                "selectedFormatId",
+                "playlistIndex",
+                "extractAudioOverride",
+            ],
             unique = true,
             name = "index_download_tasks_dedup",
         ),
@@ -386,7 +399,7 @@ interface SubscriptionDao {
         LegacyIdMapEntity::class,
         SubscriptionEntity::class,
     ],
-    version = 4,
+    version = 5,
     exportSchema = true,
 )
 @TypeConverters(TideDlConverters::class)
@@ -451,6 +464,21 @@ val TIDEDL_MIGRATION_3_4 = object : Migration(3, 4) {
         db.execSQL("ALTER TABLE download_tasks ADD COLUMN burnSubtitle INTEGER")
         db.execSQL(SUBSCRIPTIONS_CREATE_SQL)
         db.execSQL(SUBSCRIPTIONS_INDEX_SQL)
+    }
+}
+
+/**
+ * v4 → v5（alpha.14）：去重唯一索引扩维（见 DownloadTaskEntity
+ * 索引注释）。只换索引、不动数据；新索引更宽松，旧数据必然满足。
+ */
+val TIDEDL_MIGRATION_4_5 = object : Migration(4, 5) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("DROP INDEX IF EXISTS `index_download_tasks_dedup`")
+        db.execSQL(
+            "CREATE UNIQUE INDEX IF NOT EXISTS `index_download_tasks_dedup` " +
+                "ON `download_tasks` (`normalizedUrl`, `engine`, `type`, " +
+                "`selectedFormatId`, `playlistIndex`, `extractAudioOverride`)"
+        )
     }
 }
 

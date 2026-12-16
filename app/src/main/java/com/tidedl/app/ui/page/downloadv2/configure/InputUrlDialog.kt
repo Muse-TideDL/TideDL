@@ -14,12 +14,16 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.icons.Icons
@@ -140,17 +144,39 @@ private fun InputUrlPageImpl(
     var showPasteDialog by remember { mutableStateOf(false) }
     var showSavedUrlDialog by remember { mutableStateOf(false) }
     var showQrScanner by remember { mutableStateOf(false) }
+    var showEmptyError by remember { mutableStateOf(false) }
 
-    Column(modifier = modifier) {
+    // 与 ConfigurePage 同结构：内容独立滚动，按钮行粘底
+    // （navigationBars + ime），横向边距统一 20dp。
+    Column(modifier = modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier
+                .weight(1f, fill = false)
+                .verticalScroll(rememberScrollState())
+        ) {
         Header(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 32.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
             title = stringResource(R.string.new_task),
             icon = Icons.Outlined.Add,
         )
         OutlinedTextField(
             value = url,
-            onValueChange = { url = it },
-            modifier = Modifier.fillMaxWidth().padding(top = 8.dp).padding(horizontal = 32.dp),
+            onValueChange = {
+                url = it
+                if (it.isNotBlank()) showEmptyError = false
+            },
+            isError = showEmptyError,
+            supportingText = if (showEmptyError) {
+                {
+                    Text(
+                        text = stringResource(R.string.url_empty),
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            } else {
+                null
+            },
+            modifier = Modifier.fillMaxWidth().padding(top = 8.dp).padding(horizontal = 20.dp),
             label = { Text(stringResource(R.string.video_url)) },
             maxLines = 3,
             trailingIcon = {
@@ -166,13 +192,13 @@ private fun InputUrlPageImpl(
         }
         TideDlDetectionBanner(
             url = detectedUrl,
-            modifier = Modifier.padding(horizontal = 32.dp),
+            modifier = Modifier.padding(horizontal = 20.dp),
         )
 
         LazyRow(
             modifier = Modifier.padding(top = 8.dp).fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
-            contentPadding = PaddingValues(horizontal = 32.dp),
+            contentPadding = PaddingValues(horizontal = 20.dp),
         ) {
             if (urlListFromClipboard.isNotEmpty()) {
                 item(key = "paste url") {
@@ -270,9 +296,13 @@ private fun InputUrlPageImpl(
             }
         }
 
+        }
         Row(
-            modifier =
-                Modifier.align(Alignment.End).padding(top = 24.dp).padding(horizontal = 32.dp)
+            modifier = Modifier.align(Alignment.End)
+                .padding(top = 24.dp)
+                .padding(horizontal = 20.dp)
+                .navigationBarsPadding()
+                .imePadding()
         ) {
             OutlinedButtonWithIcon(
                 modifier = Modifier.padding(horizontal = 12.dp),
@@ -284,14 +314,19 @@ private fun InputUrlPageImpl(
                 icon = Icons.AutoMirrored.Outlined.ArrowForward,
                 text = stringResource(R.string.proceed),
             ) {
-                // TideDL 批量导入：输入框里粘贴的多链接文本全部拆出、一次入队；
-                // 无链接时保持原行为（原样提交，走既有报错路径）。
-                val pastedUrls = findURLsFromString(url).toSet().toList()
-                onActionPost(
-                    Action.ProceedWithURLs(
-                        if (pastedUrls.isNotEmpty()) pastedUrls else listOf(url)
+                if (url.isBlank()) {
+                    // 空链接就地提示，不再提交后才报错。
+                    showEmptyError = true
+                } else {
+                    // TideDL 批量导入：输入框里粘贴的多链接文本全部拆出、一次入队；
+                    // 非空但无链接时保持原行为（原样提交，走既有报错路径）。
+                    val pastedUrls = findURLsFromString(url).toSet().toList()
+                    onActionPost(
+                        Action.ProceedWithURLs(
+                            if (pastedUrls.isNotEmpty()) pastedUrls else listOf(url)
+                        )
                     )
-                )
+                }
             }
         }
     }

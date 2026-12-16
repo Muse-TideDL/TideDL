@@ -6,7 +6,7 @@ import com.tidedl.core.router.MediaKind
 /**
  * 下载守卫纯逻辑（第七轮：借鉴 YTDLnis 的思路自研，未搬其代码）：
  * 1. 失败链接保存与重试（[FailedLinkRecord] / [FailedLinkPolicy]）；
- * 2. 重复下载判定（[DuplicatePolicy]）；
+ * 2. 重复下载判定（[DuplicatePolicy] 宽松提示 / [isSameDownloadIdentity] 严格身份）；
  * 3. 快速下载计划（[QuickDownloadPolicy]）。
  *
  * 本文件只用 Kotlin 标准库、无 Android 类型，app 层负责持久化与 UI，
@@ -62,19 +62,21 @@ object FailedLinkPolicy {
      * 常藏在 fragment 里）与 userinfo（https://user:pass@host 的整段），
      * 保留其余参数与路径原样（不做归一化、不改参数顺序）。
      *
-     * 非法输入（空白、含空格/换行等控制字符）原样返回、只截断到
-     * [MAX_URL_LENGTH]；合法输入脱敏后同样截断到该上限。
+     * 含空白/换行/控制字符的输入（分享文案、日志行里混着链接）先取出
+     * 第一个含 `://` 的 URL token 再脱敏，绝不原样返回——原样返回会把
+     * token 参数一并落盘。找不到 URL token 的非法输入（如纯文本）原样
+     * 截断到 [MAX_URL_LENGTH]；脱敏结果同样截断到该上限。
      */
     fun sanitizeUrl(url: String): String {
-        val trimmed = url.trim()
-        if (trimmed.isEmpty() || trimmed.any { it.isWhitespace() || it.isISOControl() }) {
-            return url.take(MAX_URL_LENGTH)
-        }
+        val token = extractUrlToken(url)
+            ?: return if (url.isBlank()) "" else url.take(MAX_URL_LENGTH)
         // 去 fragment
-        val noFragment = trimmed.substringBefore('#')
+        val noFragment = token.substringBefore('#')
         val base = noFragment.substringBefore('?')
         val query = noFragment.substringAfter('?', "")
-        if (base.isEmpty()) return url.take(MAX_URL_LENGTH)
+        // 只有 query/fragment、没有 base 的输入没有可保留的安全部分，
+        // 返回空串而不是把 query 里的 token 原样带出去。
+        if (base.isEmpty()) return ""
 
         val keptParams = if (query.isEmpty()) {
             emptyList()
@@ -94,11 +96,29 @@ object FailedLinkPolicy {
         return result.take(MAX_URL_LENGTH)
     }
 
-    /** 去掉 scheme://userinfo@host 里的 userinfo；无 userinfo 时原样返回。 */
+    /**
+     * 取出输入中的 URL token：按空白/控制字符切分，返回第一个含 `://`
+     * 的片段；无空白的单 token 输入直接返回其本身（无 scheme 的相对
+     * 路径也走脱敏）；多 token 且无一含 `://` 时返回 null（纯文本，
+     * 不是链接）。首尾空白先 trim，不影响单链接输入。
+     */
+    private fun extractUrlToken(url: String): String? {
+        val trimmed = url.trim()
+        if (trimmed.isEmpty()) return null
+        if (trimmed.none { it.isWhitespace() || it.isISOControl() }) return trimmed
+        return trimmed
+            .split(Regex("""[\s\p{Cc}]+"""))
+            .firstOrNull { "://" in it }
+    }
+
+    /** 去掉 scheme://userinfo@host（或 //userinfo@host）里的 userinfo；无则原样返回。 */
     private fun stripUserInfo(base: String): String {
         val schemeEnd = base.indexOf("://")
-        if (schemeEnd < 0) return base
-        val authorityStart = schemeEnd + 3
+        val authorityStart = when {
+            schemeEnd >= 0 -> schemeEnd + 3
+            base.startsWith("//") -> 2
+            else -> return base
+        }
         val pathStart = base.indexOf('/', authorityStart)
         val authorityEnd = if (pathStart < 0) base.length else pathStart
         val at = base.lastIndexOf('@', authorityEnd - 1)
@@ -182,6 +202,8 @@ data class ExistingDownload(
     val selectedFormatId: String?,
     val status: TaskStatus,
     val title: String?,
+    /** 播放列表条目索引；非播放列表任务为 null（见 [isSameDownloadIdentity]）。 */
+    val playlistIndex: Int? = null,
 )
 
 /** 本次想下的候选（app 层从路由/预览结果投影过来）。 */
@@ -193,7 +215,53 @@ data class DownloadCandidate(
     val type: MediaKind,
     /** 选中格式 ID；null/空白 = 预设（引擎默认最佳）。 */
     val selectedFormatId: String?,
+    /** 播放列表条目索引；非播放列表候选为 null（见 [isSameDownloadIdentity]）。 */
+    val playlistIndex: Int? = null,
 )
+
+/**
+ * 两次下载是否为“同一次下载”的严格身份判定（入队去重用，app 层调用）：
+ * normalizedUrl（非空）与 engine 相同，且 type、selectedFormatId、
+ * playlistIndex 全相同，才算同一下载。
+ *
+ * 与 [DuplicatePolicy] 的宽松提示口径不同，这里是硬去重：任一维度
+ * 不同都不互拦——播放列表不同 index 是不同条目、视频与音频是不同
+ * 产物、不同格式（包括预设 null 与指定格式）是不同下载。selectedFormatId
+ * 的 null 与空白视为同为预设；normalizedUrl 为空不算身份（空串相等
+ * 不能证明是同一链接）。
+ */
+fun isSameDownloadIdentity(a: DownloadTask, b: DownloadTask): Boolean =
+    isSameDownloadIdentity(
+        normalizedUrlA = a.normalizedUrl, engineA = a.engine, typeA = a.type,
+        selectedFormatIdA = a.selectedFormatId, playlistIndexA = a.playlistIndex,
+        normalizedUrlB = b.normalizedUrl, engineB = b.engine, typeB = b.type,
+        selectedFormatIdB = b.selectedFormatId, playlistIndexB = b.playlistIndex,
+    )
+
+/** [isSameDownloadIdentity] 的候选/已有视图版，口径同上。 */
+fun isSameDownloadIdentity(candidate: DownloadCandidate, existing: ExistingDownload): Boolean =
+    isSameDownloadIdentity(
+        normalizedUrlA = candidate.normalizedUrl, engineA = candidate.engine,
+        typeA = candidate.type, selectedFormatIdA = candidate.selectedFormatId,
+        playlistIndexA = candidate.playlistIndex,
+        normalizedUrlB = existing.normalizedUrl, engineB = existing.engine,
+        typeB = existing.type, selectedFormatIdB = existing.selectedFormatId,
+        playlistIndexB = existing.playlistIndex,
+    )
+
+private fun isSameDownloadIdentity(
+    normalizedUrlA: String, engineA: EngineId, typeA: MediaKind,
+    selectedFormatIdA: String?, playlistIndexA: Int?,
+    normalizedUrlB: String, engineB: EngineId, typeB: MediaKind,
+    selectedFormatIdB: String?, playlistIndexB: Int?,
+): Boolean =
+    normalizedUrlA.isNotBlank() &&
+        normalizedUrlA == normalizedUrlB &&
+        engineA == engineB &&
+        typeA == typeB &&
+        selectedFormatIdA?.takeIf { it.isNotBlank() } ==
+            selectedFormatIdB?.takeIf { it.isNotBlank() } &&
+        playlistIndexA == playlistIndexB
 
 object DuplicatePolicy {
 

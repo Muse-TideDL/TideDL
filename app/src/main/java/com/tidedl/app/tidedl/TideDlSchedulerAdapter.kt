@@ -27,6 +27,7 @@ import com.tidedl.core.queue.SchedulePolicy
 import com.tidedl.core.queue.DuplicateDecision
 import com.tidedl.core.queue.DuplicatePolicy
 import com.tidedl.core.queue.ExistingDownload
+import com.tidedl.core.queue.isSameDownloadIdentity
 import com.tidedl.core.router.LinkRouter
 import com.tidedl.app.tidedl.db.toDownloadTask
 import com.tidedl.core.image.NativeImageExtractor.ImageDownloadRequest
@@ -143,25 +144,53 @@ class TideDlSchedulerAdapter(
         }
     }
 
-    /** 启动：注册调度器监听（状态变更时泵）与 V2 状态同步收集。 */
+    /**
+     * alpha.14 泵触发节流记账：onProgress 每跳都会 notifyChanged →
+     * onTaskChanged + onQueueChanged，旧实现每跳都 launch pump()
+     * （泵里查 Room 队首），进度频率直接放大成 Room 查询频率。
+     * 现在只在状态迁移时泵；纯进度变化只刷新快照（已有 500ms 节流）。
+     */
+    private val lastKnownStatus = ConcurrentHashMap<String, TaskStatus>()
+    @Volatile private var lastQueueCounts: Pair<Int, Int>? = null
+
+    /** 启动：注册调度器监听（状态迁移时泵）与 V2 状态同步收集。 */
     fun start() {
         scheduler.addListener(object : QueueListener {
             override fun onTaskChanged(task: DownloadTask) {
+                val previous = lastKnownStatus.put(task.id, task.status)
+                val statusTransition = previous != task.status
                 scope.launch {
-                    refreshQueueSnapshot()
-                    pump()
+                    runCatching {
+                        refreshQueueSnapshot(force = statusTransition)
+                        if (statusTransition) pump()
+                    }.onFailure { Log.w(TAG, "任务变更处理异常（已隔离）", it) }
                 }
             }
 
             override fun onQueueChanged(activeCount: Int, queuedCount: Int) {
-                scope.launch { pump() }
+                // 计数没变 = 纯进度通知，不泵；计数变了才可能有空位/新任务。
+                val counts = activeCount to queuedCount
+                if (counts == lastQueueCounts) return
+                lastQueueCounts = counts
+                scope.launch {
+                    runCatching { pump() }
+                        .onFailure { Log.w(TAG, "队列变更泵异常（已隔离）", it) }
+                }
             }
         })
         scope.launch { refreshQueueSnapshot(force = true) }
         scope.launch {
+            // alpha.14：与上一帧 diff，只同步变化的任务。旧实现每帧
+            // 全表 syncSealState（每任务一次 Room 查询），一个任务的
+            // 进度跳动会放大成全队列 Room 读。
+            var previousFrame: Map<Task, Task.State> = emptyMap()
             snapshotFlow { downloader.getTaskStateMap().toMap() }
                 .collectLatest { map ->
-                    for ((sealTask, state) in map) {
+                    val changed = map.filter { (sealTask, state) ->
+                        previousFrame[sealTask] != state
+                    }
+                    previousFrame = map
+                    for ((sealTask, state) in changed) {
                         runCatching { syncSealState(sealTask, state) }
                             .onFailure { Log.w(TAG, "同步 V2 状态失败：${sealTask.id}", it) }
                     }
@@ -183,7 +212,7 @@ class TideDlSchedulerAdapter(
         sealTaskWithState: TaskFactory.TaskWithState,
     ): Result<DownloadTask> = onIo {
         resultOrFailure {
-            val existing = findNonTerminal(task.normalizedUrl, task.engine)
+            val existing = findNonTerminalDuplicate(task)
             if (existing != null) {
                 Log.i(TAG, "去重命中：${task.normalizedUrl} 已有任务 ${existing.id}（${existing.status}），跳过入队")
                 return@resultOrFailure Result.success(existing)
@@ -263,7 +292,7 @@ class TideDlSchedulerAdapter(
             if (imageRunner == null) {
                 return@resultOrFailure Result.failure(IllegalStateException("图片执行器未配置"))
             }
-            val existing = findNonTerminal(task.normalizedUrl, task.engine)
+            val existing = findNonTerminalDuplicate(task)
             if (existing != null) {
                 Log.i(TAG, "图片去重命中：${task.normalizedUrl} 已有任务 ${existing.id}（${existing.status}），跳过入队")
                 return@resultOrFailure Result.success(existing)
@@ -353,10 +382,22 @@ class TideDlSchedulerAdapter(
             }
     }
 
-    /** 应用层去重预查（RoomSchema 缺口的兜底：NULL formatId / 无 outputDir 维度）。 */
-    private fun findNonTerminal(normalizedUrl: String, engine: EngineId): DownloadTask? {
-        return taskDao.findNonTerminalByUrl(normalizedUrl, engine.name)
-            .firstOrNull()?.toDownloadTask()
+    /**
+     * 应用层去重预查（alpha.14 修复播放列表误杀）。
+     *
+     * 旧实现只按 (normalizedUrl, engine) 取第一条非终态任务——播放
+     * 列表每条子任务同 URL 同引擎，第二条起全部被当重复吞掉。
+     * 现在取全部候选，逐个按 core [isSameDownloadIdentity] 判定
+     * （url+engine+type+selectedFormatId+playlistIndex 全同），
+     * 全同才算重复；图片任务同理（同链接不同图集靠 type/engine
+     * 与视频任务区分，同图集重复入队仍被拦）。
+     */
+    private fun findNonTerminalDuplicate(task: DownloadTask): DownloadTask? {
+        return taskDao.findNonTerminalByUrl(task.normalizedUrl, task.engine.name)
+            .map { it.toDownloadTask() }
+            .firstOrNull { candidate ->
+                candidate.id != task.id && isSameDownloadIdentity(candidate, task)
+            }
     }
 
     /**
@@ -456,6 +497,9 @@ class TideDlSchedulerAdapter(
             val result = try {
                 runner.run(task, requests) { progress ->
                     val current = taskStore.getById(task.id)
+                    // core onProgress 不再通知监听（防泵风暴），
+                    // 快照进度靠这里节流刷新（500ms）。
+                    refreshQueueSnapshot()
                     scheduler.onProgress(
                         task.id,
                         progress.downloadedBytes,
@@ -573,11 +617,27 @@ class TideDlSchedulerAdapter(
             MediaKind.PLAYLIST -> Task.TypeInfo.Playlist(task.playlistIndex ?: 0)
             else -> Task.TypeInfo.URL
         }
-        val sealTask = Task(
-            url = task.normalizedUrl,
-            preferences = preferences,
-            type = type,
-        )
+        // alpha.14 重启恢复修复：Seal Task 默认 id 含 preferences.hashCode()，
+        // 用户改过全局偏好后重建出的 id 与已映射 sealId 不同，
+        // idMap.register 冲突 → 任务被置 FAILED。已映射时显式传回原
+        // sealId（Task 构造支持 id 参数），register 变幂等成功；
+        // 未映射（首次执行）才用默认生成 id。改动最小且语义对：
+        // id 是执行期键（进程/通知），偏好变化不该换执行身份。
+        val mappedSealId = idMap.lookupSealId(task.id)
+        val sealTask = if (mappedSealId != null) {
+            Task(
+                url = task.normalizedUrl,
+                preferences = preferences,
+                type = type,
+                id = mappedSealId,
+            )
+        } else {
+            Task(
+                url = task.normalizedUrl,
+                preferences = preferences,
+                type = type,
+            )
+        }
         // hasInfo=true 只表示“曾经拿到过信息”，VideoInfo 本身不持久化，
         // 故重建后仍需重新 fetchInfo（Idle），标记丢失的后果仅是多跑一次解析。
         val state = Task.State(
@@ -649,7 +709,14 @@ class TideDlSchedulerAdapter(
     }
 
     /**
-     * 删除：先从 V2 移除执行，再删 Room 任务与 id 映射。
+     * 删除（alpha.14 修复删运行中任务卡死队列）：
+     * 1. 先停执行——V2 cancel（杀 yt-dlp/烧录进程、落 Canceled）+
+     *    图片 stop，复用 cancelTask 的停止语义；旧实现只从 V2 map
+     *    移除条目，进程还在跑、回调回来 NPE。
+     * 2. 回收调度名额——scheduler.forget(taskId) 清 activeIds 并
+     *    通知队列变化。旧实现删满并发数个运行中任务后名额永不释放，
+     *    takeNext 恒返回 null，队列永久卡死。
+     * 3. 再删 V2 条目、id 映射、Room 行，最后泵顶上排队任务。
      * 返回 Room 是否删掉了该任务。
      */
     suspend fun removeTask(taskId: String): Boolean = onIo {
@@ -657,7 +724,16 @@ class TideDlSchedulerAdapter(
             pendingSealTasks.remove(taskId)
             ScheduledDownloadWorker.cancel(context, taskId)
             stopImageExecution(taskId)
-            idMap.lookupSealId(taskId)?.let { sealId ->
+            val sealId = idMap.lookupSealId(taskId)
+            if (sealId != null) {
+                runCatching { downloader.cancel(sealId) }
+                    .onFailure { Log.w(TAG, "删除时停 V2 执行失败：$taskId", it) }
+            }
+            // 回收并发名额（core forget：只清记账+通知，不改任务状态，
+            // 随后删行；顺序不可反，forget 要读任务行发通知）。
+            runCatching { scheduler.forget(taskId) }
+                .onFailure { Log.w(TAG, "删除时回收调度名额失败：$taskId", it) }
+            if (sealId != null) {
                 val sealTask = downloader.getTaskStateMap().keys.firstOrNull { it.id == sealId }
                 if (sealTask != null) {
                     runCatching { downloader.remove(sealTask) }
@@ -665,6 +741,7 @@ class TideDlSchedulerAdapter(
                 }
                 idMap.removeBySealId(sealId)
             }
+            lastKnownStatus.remove(taskId)
             val deleted = taskStore.deleteById(taskId)
             refreshQueueSnapshot(force = true)
             pump()
@@ -845,6 +922,7 @@ class TideDlSchedulerAdapter(
                 if (mirror is SealDownloadState.Running && mirror.progress < 0f) return
                 val progress = (mirror as? SealDownloadState.Running)?.progress
                     ?: roomTask.progress
+                refreshQueueSnapshot()
                 scheduler.onProgress(
                     taskId,
                     downloadedBytes = roomTask.downloadedBytes,

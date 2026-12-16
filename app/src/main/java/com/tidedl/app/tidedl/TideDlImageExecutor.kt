@@ -7,14 +7,19 @@ import com.tidedl.app.App
 import com.tidedl.app.database.objects.DownloadedVideoInfo
 import com.tidedl.app.util.DatabaseUtil
 import com.tidedl.app.util.DownloadUtil
+import com.tidedl.core.cookie.CookieEntry
 import com.tidedl.core.cookie.CookieVault
 import com.tidedl.core.engine.DownloadOptions
 import com.tidedl.core.engine.ProgressListener
 import com.tidedl.core.image.ImageDownloadResult
+import com.tidedl.core.image.ImageHttpClient
+import com.tidedl.core.image.ImageHttpRequest
+import com.tidedl.core.image.ImageHttpResponse
 import com.tidedl.core.image.NativeImageEngine
 import com.tidedl.core.image.NativeImageExtractor
 import com.tidedl.core.image.NativeImageExtractor.ImageDownloadRequest
 import com.tidedl.core.queue.DownloadTask
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * 图片任务执行器的壳侧接口：[TideDlSchedulerAdapter] 只依赖它，
@@ -44,9 +49,13 @@ interface ImageTaskRunner {
  * 串起三段：
  * - 执行：[NativeImageEngine.downloadImages] + OkHttp 传输，落盘目录按
  *   图集模板 `{站点}/{作者}/{帖子ID}/` 在 [App.videoDownloadDir] 下解析；
- * - 请求头：通用浏览器 User-Agent；Cookie 只在 vault 里有该站档案
- *   **且** Cookie 域名与图片 URL 的 host 匹配时才带（不把登录态
- *   泄露给无关 CDN；直链/CDN 图片通常不需要 Cookie）。
+ * - 请求头：通用浏览器 User-Agent 恒带；Cookie **按每请求 URL 的
+ *   host 逐个过滤**（alpha.14 修复：旧实现把所有 host 匹配到的
+ *   Cookie 拼成一个头共享给整批请求，A 域的登录态会发给 B 域的
+ *   图片）。实现上不把 Cookie 放进共享 headers，而是给本次运行的
+ *   引擎套一层 [CookieFilteringImageHttpClient]，每个请求发出前
+ *   按其 URL host/路径/secure 匹配才注入；重定向跨 host 剥离
+ *   由 [OkHttpImageHttpClient] 手动跟随处理。
  * - 入库：完成后每张图写一条 [DownloadedVideoInfo]（按路径去重，
  *   与视频历史同一张表）+ MediaScanner 扫文件进系统相册；
  *   第八轮起无痕模式（privateMode）同样覆盖图片：不入库、文件照常保存。
@@ -57,10 +66,17 @@ interface ImageTaskRunner {
  */
 class TideDlImageExecutor(
     private val context: Context,
-    private val engine: NativeImageEngine,
+    private val httpClient: ImageHttpClient,
     private val cookieVault: CookieVault,
     private val bridge: TideDlBridge,
 ) : ImageTaskRunner {
+
+    /**
+     * 在途运行的引擎（taskId → 本次运行专属引擎）。每 run 一个引擎：
+     * Cookie 过滤客户端是按任务档案定制的，不能与别的任务共享；
+     * cancel 据此找到对应引擎停掉。
+     */
+    private val activeEngines = ConcurrentHashMap<String, NativeImageEngine>()
 
     companion object {
         private const val TAG = "TideDlImageExecutor"
@@ -69,6 +85,34 @@ class TideDlImageExecutor(
         const val IMAGE_USER_AGENT: String =
             "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 " +
                 "(KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+
+        /**
+         * 为单个请求 URL 计算应带的 Cookie 头（无匹配返回 null）。
+         * 口径与浏览器一致：域名前导点 = 含子域，无点 = 精确 host；
+         * secure Cookie 只发 https；路径须为请求路径前缀；过期不发。
+         */
+        fun cookieHeaderFor(url: String, cookies: List<CookieEntry>): String? {
+            if (cookies.isEmpty()) return null
+            val uri = runCatching { android.net.Uri.parse(url) }.getOrNull() ?: return null
+            val host = uri.host?.lowercase() ?: return null
+            val isHttps = uri.scheme.equals("https", ignoreCase = true)
+            val path = uri.path?.takeIf { it.isNotEmpty() } ?: "/"
+            val nowSeconds = System.currentTimeMillis() / 1000
+            val matched = cookies.filter { entry ->
+                if (entry.secure && !isHttps) return@filter false
+                if (entry.expiresAtSeconds in 1..nowSeconds) return@filter false
+                val cookiePath = entry.path.takeIf { it.isNotEmpty() } ?: "/"
+                if (!path.startsWith(cookiePath)) return@filter false
+                val domain = entry.domain.trim().lowercase()
+                if (domain.startsWith(".")) {
+                    host == domain.removePrefix(".") || host.endsWith(domain)
+                } else {
+                    host == domain
+                }
+            }
+            if (matched.isEmpty()) return null
+            return matched.joinToString("; ") { "${it.name}=${it.value}" }
+        }
     }
 
     override fun run(
@@ -76,18 +120,37 @@ class TideDlImageExecutor(
         requests: List<ImageDownloadRequest>,
         listener: ProgressListener,
     ): ImageDownloadResult {
-        val headers = buildHeaders(task, requests)
-        return engine.downloadImages(
-            task = task,
-            requests = requests,
-            outputRootDir = App.videoDownloadDir,
-            headers = headers,
-            options = DownloadOptions(maxRetries = task.maxRetries),
-            listener = listener,
+        // Cookie 只进过滤客户端（按请求 host 注入），绝不进共享 headers。
+        val cookies = loadTaskCookies(task)
+        val engine = NativeImageEngine(
+            CookieFilteringImageHttpClient(httpClient, cookies)
         )
+        activeEngines[task.id] = engine
+        try {
+            return engine.downloadImages(
+                task = task,
+                requests = requests,
+                outputRootDir = App.videoDownloadDir,
+                headers = mapOf("User-Agent" to IMAGE_USER_AGENT),
+                options = DownloadOptions(maxRetries = task.maxRetries),
+                listener = listener,
+            )
+        } finally {
+            activeEngines.remove(task.id, engine)
+        }
     }
 
-    override fun cancel(taskId: String): Boolean = engine.cancel(taskId)
+    override fun cancel(taskId: String): Boolean =
+        activeEngines[taskId]?.cancel(taskId) ?: false
+
+    /** 该任务站点的 Cookie 档案（无档案/解密失败为空列表，按未登录下图）。 */
+    private fun loadTaskCookies(task: DownloadTask): List<CookieEntry> {
+        val siteKey = bridge.cookieSiteKey(task.normalizedUrl)
+        return runCatching { cookieVault.loadCookies(siteKey) }
+            .onFailure { Log.w(TAG, "读取图片任务 Cookie 档案失败，按未登录继续", it) }
+            .getOrNull()
+            .orEmpty()
+    }
 
     override fun rebuildRequests(task: DownloadTask): List<ImageDownloadRequest>? {
         // 直链图片：不需要 yt-dlp，直接由链接本身重建。
@@ -154,29 +217,27 @@ class TideDlImageExecutor(
         Log.i(TAG, "图片任务入库：${task.id} ${paths.size} 张 → ${result.outputDir}")
     }
 
-    /** 请求头：UA 恒带；Cookie 只在域名匹配时带。 */
-    fun buildHeaders(
-        task: DownloadTask,
-        requests: List<ImageDownloadRequest>,
-    ): Map<String, String> {
-        val headers = mutableMapOf("User-Agent" to IMAGE_USER_AGENT)
-        val siteKey = bridge.cookieSiteKey(task.normalizedUrl)
-        val cookies = runCatching { cookieVault.loadCookies(siteKey) }.getOrNull()
-            .orEmpty()
-        if (cookies.isEmpty()) return headers
-        val hosts = requests.mapNotNull { request ->
-            runCatching { android.net.Uri.parse(request.url).host }.getOrNull()
-        }.toSet()
-        val matched = cookies.filter { entry ->
-            val domain = entry.domain.trim().removePrefix(".").lowercase()
-            hosts.any { host ->
-                val h = host.lowercase()
-                h == domain || h.endsWith(".$domain")
-            }
+}
+
+/**
+ * 按请求 host 过滤 Cookie 的传输层包装（alpha.14）。
+ *
+ * core 的 downloadImages 只接受一份共享 headers，无法表达
+ * “每个请求带不同 Cookie”；故 Cookie 不走 headers，改在这里
+ * 每个请求发出前按其 URL 计算：先剥掉调用方可能带入的 Cookie 头
+ * （防共享头残留），再注入本 host 应得的那一份。
+ */
+class CookieFilteringImageHttpClient(
+    private val delegate: ImageHttpClient,
+    private val cookies: List<CookieEntry>,
+) : ImageHttpClient {
+    override fun get(request: ImageHttpRequest): ImageHttpResponse {
+        val headers = request.headers.filterKeys {
+            !it.equals("Cookie", ignoreCase = true)
+        }.toMutableMap()
+        TideDlImageExecutor.cookieHeaderFor(request.url, cookies)?.let {
+            headers["Cookie"] = it
         }
-        if (matched.isNotEmpty()) {
-            headers["Cookie"] = matched.joinToString("; ") { "${it.name}=${it.value}" }
-        }
-        return headers
+        return delegate.get(request.copy(headers = headers))
     }
 }

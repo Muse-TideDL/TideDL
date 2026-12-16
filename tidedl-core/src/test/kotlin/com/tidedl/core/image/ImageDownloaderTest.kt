@@ -44,6 +44,8 @@ object ImageDownloaderTest {
         status: Int = 200,
         contentType: String? = "image/jpeg",
         rangeStart: Long? = null,
+        contentLength: Long? = null,
+        contentRange: String? = null,
     ): ImageHttpResponse {
         val body = if (rangeStart != null && rangeStart > 0) {
             bytes.copyOfRange(rangeStart.toInt(), bytes.size)
@@ -52,10 +54,33 @@ object ImageDownloaderTest {
         }
         return ImageHttpResponse(
             statusCode = status,
-            contentLength = body.size.toLong(),
+            contentLength = contentLength ?: body.size.toLong(),
             contentType = contentType,
             body = ByteArrayInputStream(body),
+            contentRange = contentRange,
         )
+    }
+
+    /** 读到指定字节后抛 IOException 的流，供传输中断重试测试用。 */
+    private class FailingInputStream(
+        private val bytes: ByteArray,
+        private val failAfter: Int,
+    ) : InputStream() {
+        private var pos = 0
+        override fun read(): Int {
+            if (pos >= failAfter) throw java.io.IOException("connection reset")
+            if (pos >= bytes.size) return -1
+            return bytes[pos++].toInt() and 0xFF
+        }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            if (pos >= failAfter) throw java.io.IOException("connection reset")
+            if (pos >= bytes.size) return -1
+            val n = minOf(len, failAfter - pos, bytes.size - pos)
+            bytes.copyInto(b, off, pos, pos + n)
+            pos += n
+            return n
+        }
     }
 
     /** 每读一块睡一会儿的慢流，供取消测试用。 */
@@ -435,6 +460,234 @@ object ImageDownloaderTest {
             thread.join(10_000)
             h.check("引擎 cancel 命中在途任务", cancelled)
             h.check("引擎取消后结果 cancelled", result?.cancelled == true)
+            root.deleteRecursively()
+        }
+
+        // 14. 截断：Content-Length 大于实际 body → 不改名、保留 .part，
+        //     重试 Range 续传补齐后完成且文件完整。
+        run {
+            val root = tempDir()
+            val bytes = ByteArray(10_000) { (it % 251).toByte() }
+            var n = 0
+            val client = FakeHttpClient { request ->
+                n++
+                if (n == 1) {
+                    // 声明 10000、只给 4000 就结束（截断）。
+                    ImageHttpResponse(
+                        statusCode = 200,
+                        contentLength = bytes.size.toLong(),
+                        contentType = "image/jpeg",
+                        body = ByteArrayInputStream(bytes.copyOfRange(0, 4000)),
+                    )
+                } else {
+                    okResponse(
+                        bytes, status = 206, rangeStart = request.rangeStart,
+                        contentRange = "bytes ${request.rangeStart}-${bytes.size - 1}/${bytes.size}",
+                    )
+                }
+            }
+            val downloader = ImageDownloader(client, maxRetries = 3, sleeper = {})
+            val result = downloader.download(
+                taskId = "task-14",
+                requests = listOf(req(img(0, "https://example.com/trunc.jpg"))),
+                outputRootDir = root,
+                siteId = "x",
+                author = "someuser",
+                postId = "123",
+            )
+            val file = File(File(root, "x/someuser/123"), "001.jpg")
+            h.eq("截断续传后完成", 1, result.completed.size)
+            h.eq("截断共请求 2 次", 2, n)
+            h.eq("截断重试带 rangeStart=4000", 4000L, client.seenRequests[1].rangeStart)
+            h.check("截断续传后文件完整", file.exists() && file.readBytes().contentEquals(bytes))
+            root.deleteRecursively()
+        }
+
+        // 15. 截断且重试耗尽：记失败、无正式文件、.part 保留供下次续传。
+        run {
+            val root = tempDir()
+            val client = FakeHttpClient { request ->
+                val start = (request.rangeStart ?: 0L).toInt()
+                ImageHttpResponse(
+                    statusCode = if (start > 0) 206 else 200,
+                    contentLength = 10_000L - start,
+                    contentType = "image/jpeg",
+                    body = ByteArrayInputStream(ByteArray(1000) { 1 }),
+                    contentRange = if (start > 0) "bytes $start-9999/10000" else null,
+                )
+            }
+            val downloader = ImageDownloader(client, maxRetries = 1, sleeper = {})
+            val result = downloader.download(
+                taskId = "task-15",
+                requests = listOf(req(img(0, "https://example.com/trunc2.jpg"))),
+                outputRootDir = root,
+                siteId = "x",
+                author = "someuser",
+                postId = "123",
+            )
+            val dir = File(root, "x/someuser/123")
+            h.eq("截断耗尽记失败", 1, result.failed.size)
+            h.eq("截断耗尽完成数为 0", 0, result.completed.size)
+            h.check("截断耗尽无正式文件", !File(dir, "001.jpg").exists())
+            h.check("截断耗尽 .part 保留", File(dir, "001.jpg.part").exists())
+            root.deleteRecursively()
+        }
+
+        // 16. 416 且 .part 非空：视为已下完，直接改名完成、不再请求。
+        run {
+            val root = tempDir()
+            val bytes = ByteArray(5000) { (it % 127).toByte() }
+            val dir = File(root, "x/someuser/123").apply { mkdirs() }
+            File(dir, "001.jpg.part").writeBytes(bytes)
+            val client = FakeHttpClient {
+                ImageHttpResponse(416, null, "image/jpeg", ByteArrayInputStream(ByteArray(0)))
+            }
+            val downloader = ImageDownloader(client, sleeper = {})
+            var lastDownloaded = -1L
+            val result = downloader.download(
+                taskId = "task-16",
+                requests = listOf(req(img(0, "https://example.com/done.jpg", size = 5000))),
+                outputRootDir = root,
+                siteId = "x",
+                author = "someuser",
+                postId = "123",
+                listener = { lastDownloaded = it.downloadedBytes },
+            )
+            val file = File(dir, "001.jpg")
+            h.eq("416 视为完成", 1, result.completed.size)
+            h.eq("416 完成字节为 .part 大小", 5000L, result.completed.single().bytes)
+            h.check("416 后文件即原 .part 内容", file.exists() && file.readBytes().contentEquals(bytes))
+            h.check("416 后无 .part 残留", !File(dir, "001.jpg.part").exists())
+            h.eq("416 进度终点为文件大小", 5000L, lastDownloaded)
+            root.deleteRecursively()
+        }
+
+        // 17. 200 空体：判失败重试，不落空文件、不留空 .part。
+        run {
+            val root = tempDir()
+            val client = FakeHttpClient {
+                ImageHttpResponse(200, 0L, "image/jpeg", ByteArrayInputStream(ByteArray(0)))
+            }
+            val downloader = ImageDownloader(client, maxRetries = 2, sleeper = {})
+            val result = downloader.download(
+                taskId = "task-17",
+                requests = listOf(req(img(0, "https://example.com/empty.jpg"))),
+                outputRootDir = root,
+                siteId = "x",
+                author = "someuser",
+                postId = "123",
+            )
+            val dir = File(root, "x/someuser/123")
+            h.eq("空体记失败", 1, result.failed.size)
+            h.eq("空体重试到上限共 3 次", 3, client.calls)
+            h.check("空体不落正式文件", !File(dir, "001.jpg").exists())
+            h.check("空体不留 .part", !File(dir, "001.jpg.part").exists())
+            root.deleteRecursively()
+        }
+
+        // 18. 206 Content-Range 起点不符：删 .part 从头重下，不拼坏文件。
+        run {
+            val root = tempDir()
+            val bytes = ByteArray(10_000) { (it % 241).toByte() }
+            val dir = File(root, "x/someuser/123").apply { mkdirs() }
+            File(dir, "001.jpg.part").writeBytes(ByteArray(4000) { 0x22 })
+            var n = 0
+            val client = FakeHttpClient {
+                n++
+                if (n == 1) {
+                    // 请求的是 Range 4000-，服务器却回 0 起点的区间。
+                    okResponse(bytes, status = 206, contentRange = "bytes 0-9999/10000")
+                } else {
+                    okResponse(bytes, status = 200)
+                }
+            }
+            val downloader = ImageDownloader(client, maxRetries = 3, sleeper = {})
+            val result = downloader.download(
+                taskId = "task-18",
+                requests = listOf(req(img(0, "https://example.com/range.jpg"))),
+                outputRootDir = root,
+                siteId = "x",
+                author = "someuser",
+                postId = "123",
+            )
+            val file = File(dir, "001.jpg")
+            h.eq("起点不符重下后完成", 1, result.completed.size)
+            h.eq("起点不符重下不带 Range", null, client.seenRequests[1].rangeStart)
+            h.check("起点不符重下后文件完整", file.exists() && file.readBytes().contentEquals(bytes))
+            root.deleteRecursively()
+        }
+
+        // 19. 重试 completedBytes 不重复累计：
+        //     a) 中断后服务器不支持 Range 回 200 从头下，进度终点仍为文件大小；
+        //     b) 中断后 206 续传，进度终点同样为文件大小。
+        run {
+            val root = tempDir()
+            val bytes = ByteArray(10_000) { (it % 239).toByte() }
+            var n = 0
+            val client = FakeHttpClient {
+                n++
+                if (n == 1) {
+                    ImageHttpResponse(
+                        200, bytes.size.toLong(), "image/jpeg",
+                        FailingInputStream(bytes, failAfter = 4000),
+                    )
+                } else {
+                    okResponse(bytes, status = 200)
+                }
+            }
+            val downloader = ImageDownloader(client, maxRetries = 3, progressThrottleMillis = 0, sleeper = {})
+            var lastDownloaded = -1L
+            var maxDownloaded = -1L
+            val result = downloader.download(
+                taskId = "task-19a",
+                requests = listOf(req(img(0, "https://example.com/retry200.jpg", size = 10_000))),
+                outputRootDir = root,
+                siteId = "x",
+                author = "someuser",
+                postId = "123",
+                listener = {
+                    lastDownloaded = it.downloadedBytes
+                    if (it.downloadedBytes > maxDownloaded) maxDownloaded = it.downloadedBytes
+                },
+            )
+            h.eq("中断后 200 重下完成", 1, result.completed.size)
+            h.eq("200 重下进度终点不重复累计", 10_000L, lastDownloaded)
+            h.check("200 重下进度从未超过文件大小", maxDownloaded <= 10_000L)
+            root.deleteRecursively()
+        }
+        run {
+            val root = tempDir()
+            val bytes = ByteArray(10_000) { (it % 233).toByte() }
+            var n = 0
+            val client = FakeHttpClient { request ->
+                n++
+                if (n == 1) {
+                    ImageHttpResponse(
+                        200, bytes.size.toLong(), "image/jpeg",
+                        FailingInputStream(bytes, failAfter = 4000),
+                    )
+                } else {
+                    okResponse(
+                        bytes, status = 206, rangeStart = request.rangeStart,
+                        contentRange = "bytes ${request.rangeStart}-${bytes.size - 1}/${bytes.size}",
+                    )
+                }
+            }
+            val downloader = ImageDownloader(client, maxRetries = 3, progressThrottleMillis = 0, sleeper = {})
+            var lastDownloaded = -1L
+            val result = downloader.download(
+                taskId = "task-19b",
+                requests = listOf(req(img(0, "https://example.com/retry206.jpg", size = 10_000))),
+                outputRootDir = root,
+                siteId = "x",
+                author = "someuser",
+                postId = "123",
+                listener = { lastDownloaded = it.downloadedBytes },
+            )
+            val file = File(File(root, "x/someuser/123"), "001.jpg")
+            h.eq("中断后 206 续传完成", 1, result.completed.size)
+            h.eq("206 续传进度终点不重复累计", 10_000L, lastDownloaded)
+            h.check("206 续传后文件完整", file.exists() && file.readBytes().contentEquals(bytes))
             root.deleteRecursively()
         }
 

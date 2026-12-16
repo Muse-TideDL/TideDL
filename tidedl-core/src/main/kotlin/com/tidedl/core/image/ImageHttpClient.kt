@@ -33,6 +33,14 @@ class ImageHttpResponse(
     val contentLength: Long?,
     val contentType: String?,
     val body: InputStream,
+    /**
+     * 原始 `Content-Range` 头（如 `bytes 4000-9999/10000`）；无此头为 null。
+     * 206 续传时下载器据此校验服务器实际返回的起点与请求的 Range 起点
+     * 一致，不一致说明 .part 与响应体对不上、拼起来必坏，必须重下。
+     * 壳工程实现应透传该头；不透传（null）时下载器跳过起点校验
+     * （兼容旧实现），但截断/空体校验仍按 [contentLength] 执行。
+     */
+    val contentRange: String? = null,
     private val onClose: () -> Unit = {},
 ) : Closeable {
     override fun close() {

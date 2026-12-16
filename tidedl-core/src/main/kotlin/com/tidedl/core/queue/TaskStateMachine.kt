@@ -46,7 +46,7 @@ object TaskStateMachine {
     /**
      * 执行一次状态迁移。成功返回新任务（带更新时间戳），
      * 非法迁移返回 Result.failure(IllegalStateException)，调用方按失败处理。
-     * 重试（FAILED → QUEUED）时调用方应同时 retryCount+1，见 [retry]。
+     * 手动重试（FAILED → QUEUED）走 [retry]，不要直接用本函数绕过它。
      */
     fun transition(task: DownloadTask, to: TaskStatus): Result<DownloadTask> {
         if (!canTransition(task.status, to)) {
@@ -69,8 +69,13 @@ object TaskStateMachine {
     fun cancel(task: DownloadTask): Result<DownloadTask> = transition(task, TaskStatus.CANCELLED)
 
     /**
-     * 重试：FAILED → QUEUED，retryCount + 1，并清空上次错误信息。
-     * 超过 maxRetries 时返回失败，UI 应提示“已达重试上限，请检查原因后重试”。
+     * 手动重试：FAILED → QUEUED，清空上次错误信息，retryCount 归零。
+     *
+     * maxRetries 只限制自动重试（[DownloadTask.canAutoRetry]），不限制
+     * 用户手动重试：用户已经看过失败原因还决定再下一次，状态机不得以
+     * “已达重试上限”拒绝（与 DownloadTask.retryCount 注释“达到 maxRetries
+     * 后不再自动重试，等用户手动重试”一致）。归零让手动重试后的任务重新
+     * 获得一整轮自动重试额度，而不是刚入队就带着耗尽的计数。
      */
     fun retry(task: DownloadTask): Result<DownloadTask> {
         if (task.status != TaskStatus.FAILED) {
@@ -78,15 +83,10 @@ object TaskStateMachine {
                 IllegalStateException("只有 FAILED 的任务可以重试，当前状态：${task.status}"),
             )
         }
-        if (!task.canAutoRetry) {
-            return Result.failure(
-                IllegalStateException("任务 ${task.id} 已达重试上限（${task.maxRetries} 次）"),
-            )
-        }
         return Result.success(
             task.copy(
                 status = TaskStatus.QUEUED,
-                retryCount = task.retryCount + 1,
+                retryCount = 0,
                 errorMessage = null,
                 errorCode = null,
                 updatedAtMillis = System.currentTimeMillis(),

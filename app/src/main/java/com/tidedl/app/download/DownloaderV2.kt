@@ -30,12 +30,15 @@ import com.yausername.youtubedl_android.YoutubeDL
 import kotlin.collections.component1
 import kotlin.collections.component2
 import kotlin.collections.set
+import kotlin.math.abs
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
 import org.koin.core.component.KoinComponent
@@ -43,6 +46,13 @@ import org.koin.core.component.KoinComponent
 private const val TAG = "DownloaderV2"
 
 private const val MAX_CONCURRENCY = 3
+
+/** 进度回调节流窗口：窗口内增量不足 0.5 个百分点则丢弃（终态强制放行）。 */
+private const val PROGRESS_THROTTLE_MS = 300L
+private const val PROGRESS_MIN_DELTA_PERCENT = 0.5f
+
+/** MMKV 任务备份 debounce 窗口（未接管时；状态迁移强制 flush）。 */
+private const val BACKUP_DEBOUNCE_MS = 1_000L
 
 interface DownloaderV2 {
     fun getTaskStateMap(): SnapshotStateMap<Task, Task.State>
@@ -104,13 +114,24 @@ class DownloaderV2Impl(
     private val taskStateMap = mutableStateMapOf<Task, Task.State>()
     private val snapshotFlow = snapshotFlow { taskStateMap.toMap() }
 
+    /** 进度节流记账：taskId → (上次放行时刻, 上次放行百分比)。 */
+    private val lastProgressEmit = ConcurrentHashMap<String, Pair<Long, Float>>()
+
     init {
         scope.launch(Dispatchers.Default) {
             snapshotFlow
-                .onEach { doYourWork() }
+                // alpha.14：每轮 runCatching 隔离——一轮异常（如某任务状态
+                // 不符）不得杀掉收集协程，否则调度/前台服务启停永久停摆。
+                .onEach {
+                    runCatching { doYourWork() }
+                        .onFailure { e -> Log.w(TAG, "doYourWork 异常（已隔离，调度继续）", e) }
+                }
                 .map { it.countRunning() }
                 .distinctUntilChanged()
-                .collect { if (it > 0) App.startService() else App.stopService() }
+                .collect {
+                    runCatching { if (it > 0) App.startService() else App.stopService() }
+                        .onFailure { e -> Log.w(TAG, "前台服务启停异常（已隔离）", e) }
+                }
         }
 
         scope.launch(Dispatchers.IO) {
@@ -129,12 +150,58 @@ class DownloaderV2Impl(
                 enqueueFromBackup()
             }
 
+            // alpha.14 备份写放大修复：
+            // - scheduler 已接管（shouldRestoreFromBackup()==false）时
+            //   MMKV 备份根本不会被读，进度每跳都全量 JSON 编码写入纯属
+            //   浪费，直接跳过；
+            // - 未接管（LEGACY_RESTORE 兜底）时 debounce：纯进度变化
+            //   最多 1s 写一次；暂停/取消/失败/完成（任务消失）等状态
+            //   迁移强制立即 flush，杀进程不丢终态。
+            var lastBackupWriteMillis = 0L
+            var pendingBackup: Map<Task, Task.State>? = null
+            var pendingBackupJob: kotlinx.coroutines.Job? = null
+            var previousBackupStates: Map<String, DownloadState> = emptyMap()
             snapshotFlow
-                .map { it.filter { it.value.downloadState !is Completed } }
+                .map { it.filter { entry -> entry.value.downloadState !is Completed } }
                 .distinctUntilChanged()
-                .collect {
-                    it.forEach { Log.d(TAG, it.value.viewState.title) }
-                    PreferenceUtil.encodeTaskListBackup(it)
+                .collect { map ->
+                    runCatching {
+                        if (!shouldRestoreFromBackup()) return@runCatching
+                        val statesById =
+                            map.entries.associate { it.key.id to it.value.downloadState }
+                        val stateTransition =
+                            statesById.keys != previousBackupStates.keys ||
+                                statesById.any { (id, state) ->
+                                    val prev = previousBackupStates[id]
+                                    // 只看状态类别迁移（进度数值变化不算）。
+                                    prev == null || prev::class != state::class
+                                }
+                        previousBackupStates = statesById
+                        val now = System.currentTimeMillis()
+                        if (stateTransition ||
+                            now - lastBackupWriteMillis >= BACKUP_DEBOUNCE_MS
+                        ) {
+                            pendingBackupJob?.cancel()
+                            pendingBackup = null
+                            lastBackupWriteMillis = now
+                            PreferenceUtil.encodeTaskListBackup(map)
+                        } else {
+                            pendingBackup = map
+                            if (pendingBackupJob?.isActive != true) {
+                                pendingBackupJob = scope.launch(Dispatchers.IO) {
+                                    delay(BACKUP_DEBOUNCE_MS)
+                                    pendingBackup?.let { pending ->
+                                        pendingBackup = null
+                                        lastBackupWriteMillis =
+                                            System.currentTimeMillis()
+                                        if (shouldRestoreFromBackup()) {
+                                            PreferenceUtil.encodeTaskListBackup(pending)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }.onFailure { Log.w(TAG, "任务列表备份写入异常（已隔离）", it) }
                 }
         }
     }
@@ -181,6 +248,21 @@ class DownloaderV2Impl(
     }
 
     override fun enqueue(task: Task, state: Task.State) {
+        // alpha.14：同 sealId 已有条目时先处理旧条目——重建任务复用
+        // 已映射 sealId（见 Adapter.buildSealTask）后，Task 对象可能
+        // 与旧条目不相等（偏好变了），若直接 += 会出现同 id 双条目，
+        // cancel(taskId) 可能停错一个。旧条目还在跑则跳过重复入队；
+        // 已终态/取消则移除旧条目再入队。
+        val existing =
+            taskStateMap.entries.firstOrNull { it.key.id == task.id && it.key != task }
+        if (existing != null) {
+            val existingState = existing.value.downloadState
+            if (existingState is Running || existingState is FetchingInfo) {
+                Log.w(TAG, "同 id 任务已在执行，跳过重复入队：${task.id}")
+                return
+            }
+            taskStateMap.remove(existing.key)
+        }
         taskStateMap += task to state
     }
 
@@ -190,6 +272,7 @@ class DownloaderV2Impl(
      * @return true if the task was removed
      */
     override fun remove(task: Task): Boolean {
+        lastProgressEmit.remove(task.id)
         if (taskStateMap.contains(task)) {
             taskStateMap.remove(task)
             return true
@@ -203,32 +286,73 @@ class DownloaderV2Impl(
         task.restartImpl()
     }
 
-    private var Task.state: Task.State
-        get() = taskStateMap[this]!!
+    /**
+     * alpha.14 安全状态访问：任务被删除后在途回调仍可能回来，
+     * 旧实现 `taskStateMap[this]!!` 直接 NPE。改为空安全：读不到
+     * 返回 null，写入时条目已不在则丢弃（不复活已删任务）。
+     */
+    private var Task.state: Task.State?
+        get() = taskStateMap[this]
         set(value) {
-            taskStateMap[this] = value
+            if (value != null && taskStateMap.containsKey(this)) {
+                taskStateMap[this] = value
+            }
         }
 
-    private var Task.downloadState: DownloadState
-        get() = state.downloadState
+    private var Task.downloadState: DownloadState?
+        get() = state?.downloadState
         set(value) {
-            val prevState = state
-            taskStateMap[this] = prevState.copy(downloadState = value)
+            val prevState = state ?: return
+            if (value != null) {
+                taskStateMap[this] = prevState.copy(downloadState = value)
+            }
         }
 
     private var Task.info: VideoInfo?
-        get() = state.videoInfo
+        get() = state?.videoInfo
         set(value) {
-            val prevState = state
+            val prevState = state ?: return
             taskStateMap[this] = prevState.copy(videoInfo = value)
         }
 
-    private var Task.viewState: Task.ViewState
-        get() = state.viewState
+    private var Task.viewState: Task.ViewState?
+        get() = state?.viewState
         set(value) {
-            val prevState = state
-            taskStateMap[this] = prevState.copy(viewState = value)
+            val prevState = state ?: return
+            if (value != null) {
+                taskStateMap[this] = prevState.copy(viewState = value)
+            }
         }
+
+    /** 当前态是否已是取消/终态/已删除：终态回调据此丢弃，不覆盖。 */
+    private fun Task.isCanceledOrGone(): Boolean =
+        when (downloadState) {
+            is Canceled, is Completed, is Error, null -> true
+            else -> false
+        }
+
+    /**
+     * 进度节流入口（alpha.14）：yt-dlp 进度回调频率很高，每跳都
+     * 写 Compose 状态 + 通知 + Room 同步是速度放大源。<300ms 且
+     * 增量 <0.5 个百分点丢弃；>=100%（终态前最后一跳）强制放行；
+     * 不定进度（<0）放行（频率低且 UI 需要）。
+     */
+    private fun shouldEmitProgress(taskId: String, progressPercent: Float): Boolean {
+        if (progressPercent >= 100f || progressPercent < 0f) {
+            lastProgressEmit.remove(taskId)
+            return true
+        }
+        val now = System.currentTimeMillis()
+        val last = lastProgressEmit[taskId]
+        if (last != null &&
+            now - last.first < PROGRESS_THROTTLE_MS &&
+            abs(progressPercent - last.second) < PROGRESS_MIN_DELTA_PERCENT
+        ) {
+            return false
+        }
+        lastProgressEmit[taskId] = now to progressPercent
+        return true
+    }
 
     private val Task.notificationId: Int
         get() = id.hashCode()
@@ -260,18 +384,25 @@ class DownloaderV2Impl(
                 state.downloadState == ReadyWithInfo || state.downloadState == Idle
             }
             ?.let { (task, state) ->
+                // alpha.14：状态不符直接跳过（快照与当前态之间有竞态，
+                // 旧实现抛 IllegalStateException 会杀收集协程、卡调度）。
                 when (state.downloadState) {
                     Idle -> task.prepare()
                     ReadyWithInfo -> task.download()
-                    else -> {
-                        throw IllegalStateException()
-                    }
+                    else ->
+                        Log.w(
+                            TAG,
+                            "doYourWork 跳过状态不符任务：${task.id} ${state.downloadState}",
+                        )
                 }
             }
     }
 
     private fun Task.prepare() {
-        check(downloadState == Idle)
+        if (downloadState != Idle) {
+            Log.w(TAG, "prepare 跳过（状态已变）：$id $downloadState")
+            return
+        }
         if (type is TypeInfo.CustomCommand) {
             execute()
         } else {
@@ -280,7 +411,10 @@ class DownloaderV2Impl(
     }
 
     private fun Task.fetchInfo() {
-        check(downloadState == Idle)
+        if (downloadState != Idle) {
+            Log.w(TAG, "fetchInfo 跳过（状态已变）：$id $downloadState")
+            return
+        }
         val task = this
         val taskInfo = task.type
         val playlistIndex = if (taskInfo is TypeInfo.Playlist) taskInfo.index else null
@@ -293,6 +427,8 @@ class DownloaderV2Impl(
                         taskKey = id,
                     )
                     .onSuccess {
+                        // alpha.14：已取消/已删除则丢弃晚到回调，不覆盖 Canceled。
+                        if (isCanceledOrGone()) return@onSuccess
                         info = it
                         downloadState = ReadyWithInfo
                         viewState = Task.ViewState.fromVideoInfo(it)
@@ -301,10 +437,11 @@ class DownloaderV2Impl(
                         if (throwable is YoutubeDL.CanceledException) {
                             return@onFailure
                         }
+                        if (isCanceledOrGone()) return@onFailure
                         recordFailed(task, throwable, "fetch-info")
                         task.downloadState = Error(throwable = throwable, action = FetchInfo)
                         NotificationUtil.notifyError(
-                            title = viewState.title,
+                            title = viewState?.title ?: url,
                             textId = R.string.download_error_msg,
                             notificationId = notificationId,
                             report = throwable.stackTraceToString(),
@@ -315,7 +452,10 @@ class DownloaderV2Impl(
     }
 
     private fun Task.download() {
-        check(downloadState == ReadyWithInfo && info != null)
+        if (downloadState != ReadyWithInfo || info == null) {
+            Log.w(TAG, "download 跳过（状态已变或无信息）：$id $downloadState")
+            return
+        }
         if (type is TypeInfo.CustomCommand) {
             execute()
             return
@@ -327,24 +467,33 @@ class DownloaderV2Impl(
                         taskId = id,
                         downloadPreferences = preferences,
                         progressCallback = { progressPercentage, _, text ->
-                            val progress = progressPercentage / 100f
-                            when (val preState = downloadState) {
-                                is Running -> {
-                                    downloadState =
-                                        preState.copy(progress = progress, progressText = text)
-                                    NotificationUtil.notifyProgress(
-                                        notificationId = notificationId,
-                                        progress = progressPercentage.toInt(),
-                                        text = text,
-                                        title = viewState.title,
-                                        taskId = id,
-                                    )
+                            if (shouldEmitProgress(id, progressPercentage)) {
+                                val progress = progressPercentage / 100f
+                                when (val preState = downloadState) {
+                                    is Running -> {
+                                        downloadState =
+                                            preState.copy(
+                                                progress = progress,
+                                                progressText = text,
+                                            )
+                                        NotificationUtil.notifyProgress(
+                                            notificationId = notificationId,
+                                            progress = progressPercentage.toInt(),
+                                            text = text,
+                                            title = viewState?.title ?: url,
+                                            taskId = id,
+                                        )
+                                    }
+                                    else -> {}
                                 }
-                                else -> {}
                             }
                         },
                     )
                     .onSuccess { pathList ->
+                        // alpha.14：取消后进程仍可能跑完并回调成功——
+                        // 当前态已是 Canceled/已删除则丢弃，不复活为 Completed。
+                        if (isCanceledOrGone()) return@onSuccess
+                        lastProgressEmit.remove(id)
                         clearFailed(this@download)
                         downloadState = Completed(pathList.firstOrNull())
 
@@ -356,7 +505,7 @@ class DownloaderV2Impl(
                         FileUtil.createIntentForOpeningFile(pathList.firstOrNull()).run {
                             NotificationUtil.finishNotification(
                                 notificationId,
-                                title = viewState.title,
+                                title = viewState?.title ?: url,
                                 text = text,
                                 intent =
                                     if (this != null)
@@ -374,10 +523,12 @@ class DownloaderV2Impl(
                         if (throwable is YoutubeDL.CanceledException) {
                             return@onFailure
                         }
+                        if (isCanceledOrGone()) return@onFailure
+                        lastProgressEmit.remove(id)
                         recordFailed(this@download, throwable, "download")
                         downloadState = Error(throwable = throwable, action = Download)
                         NotificationUtil.notifyError(
-                            title = viewState.title,
+                            title = viewState?.title ?: url,
                             textId = R.string.fetch_info_error_msg,
                             notificationId = notificationId,
                             report = throwable.stackTraceToString(),
@@ -392,16 +543,22 @@ class DownloaderV2Impl(
             is DownloadState.Cancelable -> {
                 // 第十一轮：烧录阶段 yt-dlp 进程已结束，取消要停 ffmpeg，
                 // 否则暂停/取消在重编码期间点了没反应。
-                val res = YoutubeDL.destroyProcessById(preState.taskId) ||
+                // alpha.14：无论进程是否存在都落 Canceled 态记取消意图。
+                // 旧实现进程已结束（destroy 返回 false，如刚下完在合并/
+                // 烧录间隙、或进程已死）时不落态，任务假死在 Running，
+                // 晚到的成功/失败回调还会覆盖用户取消。现在先落态，
+                // 终态回调见 Canceled 一律丢弃（见 isCanceledOrGone）。
+                val stopped = YoutubeDL.destroyProcessById(preState.taskId) ||
                     DownloadUtil.cancelBurnProcess(preState.taskId)
-                if (res) {
-                    preState.job.cancel()
-                    val progress = if (preState is Running) preState.progress else null
-                    NotificationUtil.cancelNotification(notificationId)
-                    downloadState =
-                        DownloadState.Canceled(action = preState.action, progress = progress)
+                if (!stopped) {
+                    Log.i(TAG, "取消时进程已不存在，仍落 Canceled 记意图：$id")
                 }
-                return res
+                preState.job.cancel()
+                val progress = if (preState is Running) preState.progress else null
+                NotificationUtil.cancelNotification(notificationId)
+                lastProgressEmit.remove(id)
+                downloadState =
+                    DownloadState.Canceled(action = preState.action, progress = progress)
             }
             Idle -> {
                 downloadState = DownloadState.Canceled(action = FetchInfo)
@@ -411,6 +568,7 @@ class DownloaderV2Impl(
             }
 
             else -> {
+                // 已终态/已取消/已删除：无事可做。
                 return false
             }
         }
@@ -427,7 +585,8 @@ class DownloaderV2Impl(
                     }
             }
             else -> {
-                throw IllegalStateException()
+                // alpha.14：状态不符跳过而非抛异常（竞态下不杀调用方）。
+                Log.w(TAG, "restart 跳过（状态不可重启）：$id $preState")
             }
         }
     }
@@ -438,8 +597,10 @@ class DownloaderV2Impl(
      * @see Task.TypeInfo.CustomCommand
      */
     private fun Task.execute() {
-        check(downloadState == Idle)
-        check(type is TypeInfo.CustomCommand)
+        if (downloadState != Idle || type !is TypeInfo.CustomCommand) {
+            Log.w(TAG, "execute 跳过（状态/类型不符）：$id $downloadState")
+            return
+        }
         val template = type.template
         scope
             .launch {
@@ -447,43 +608,52 @@ class DownloaderV2Impl(
                         progressPercentage,
                         _,
                         text ->
-                        val progress = progressPercentage / 100f
-                        when (val preState = downloadState) {
-                            is Running -> {
-                                downloadState =
-                                    preState.copy(progress = progress, progressText = text)
-                                NotificationUtil.makeNotificationForCustomCommand(
-                                    notificationId = notificationId,
-                                    taskId = id,
-                                    progress = progressPercentage.toInt(),
-                                    templateName = template.name,
-                                    taskUrl = url,
-                                    text = text,
-                                )
+                        if (shouldEmitProgress(id, progressPercentage)) {
+                            val progress = progressPercentage / 100f
+                            when (val preState = downloadState) {
+                                is Running -> {
+                                    downloadState =
+                                        preState.copy(
+                                            progress = progress,
+                                            progressText = text,
+                                        )
+                                    NotificationUtil.makeNotificationForCustomCommand(
+                                        notificationId = notificationId,
+                                        taskId = id,
+                                        progress = progressPercentage.toInt(),
+                                        templateName = template.name,
+                                        taskUrl = url,
+                                        text = text,
+                                    )
+                                }
+                                else -> {}
                             }
-                            else -> {}
                         }
                     }
                     .onFailure { throwable ->
                         if (throwable is YoutubeDL.CanceledException) {
                             return@onFailure
                         }
+                        if (isCanceledOrGone()) return@onFailure
+                        lastProgressEmit.remove(id)
                         downloadState = Error(throwable = throwable, action = Download)
                         NotificationUtil.notifyError(
-                            title = viewState.title,
+                            title = viewState?.title ?: url,
                             textId = R.string.fetch_info_error_msg,
                             notificationId = notificationId,
                             report = throwable.stackTraceToString(),
                         )
                     }
                     .onSuccess {
+                        if (isCanceledOrGone()) return@onSuccess
+                        lastProgressEmit.remove(id)
                         downloadState = Completed(null)
 
                         val text = appContext.getString(R.string.status_completed)
 
                         NotificationUtil.finishNotification(
                             notificationId = notificationId,
-                            title = viewState.title,
+                            title = viewState?.title ?: url,
                             text = text,
                             intent = null,
                         )

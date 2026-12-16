@@ -19,6 +19,7 @@ import com.tidedl.app.Downloader.toNotificationId
 import com.tidedl.app.R
 import com.tidedl.app.database.objects.CommandTemplate
 import com.tidedl.app.database.objects.DownloadedVideoInfo
+import com.tidedl.app.tidedl.NativeInitGate
 import com.tidedl.app.tidedl.TideDlCookieFiles
 import com.tidedl.app.util.FileUtil.getArchiveFile
 import com.tidedl.app.util.FileUtil.getConfigFile
@@ -75,12 +76,47 @@ object DownloadUtil {
     /** 超过此大小的 probe JSON 不进缓存（防大播放列表挤占内存）。 */
     private const val MAX_CACHED_PROBE_JSON_CHARS = 4 * 1024 * 1024
 
+    /**
+     * alpha.14 缓存键收窄：旧键含整个 DownloadPreferences.hashCode()，
+     * 改名（newTitle）、定时（scheduledAtMillis）、裁剪（videoClips）
+     * 等与 probe 无关的字段一变就 cache miss，白跑一次 yt-dlp 冷启动。
+     * 现在只含 buildProbeRequest / flat probe 实际用到的字段：
+     * extractAudio、restrictFilenames、格式排序（formatSorting/
+     * sortingFields + toFormatSorter 的输入 videoFormat/videoResolution/
+     * supportAv1HardwareDecoding/useCustomAudioPreset/audioFormat/
+     * audioQuality）、cookies+userAgentString、proxy+proxyUrl、
+     * forceIpv4、autoSubtitle+autoTranslatedSubtitles。
+     * 开关关闭时其从属字段归一化为空，避免无效区分。
+     */
     private fun probeCacheKey(
         mode: String,
         url: String,
         playlistIndex: Int?,
         preferences: DownloadPreferences,
-    ): String = "$mode|$url|${playlistIndex ?: ""}|${preferences.hashCode()}"
+    ): String {
+        val p = preferences
+        val relevant = listOf(
+            p.extractAudio,
+            p.restrictFilenames,
+            p.formatSorting,
+            if (p.formatSorting) p.sortingFields else "",
+            p.videoFormat,
+            p.videoResolution,
+            p.supportAv1HardwareDecoding,
+            p.useCustomAudioPreset,
+            if (p.useCustomAudioPreset) p.audioFormat else 0,
+            if (p.useCustomAudioPreset) p.audioQuality else 0,
+            p.cookies,
+            if (p.cookies) p.userAgentString else "",
+            p.proxy,
+            if (p.proxy) p.proxyUrl else "",
+            p.forceIpv4,
+            p.autoSubtitle,
+            if (p.autoSubtitle) p.autoTranslatedSubtitles else true,
+        )
+        return "$mode|$url|${playlistIndex ?: ""}|" +
+            relevant.joinToString(separator = "\u0001")
+    }
 
     /**
      * 为一次下载/probe 租借该站点的临时 cookies.txt。
@@ -172,6 +208,8 @@ object DownloadUtil {
         val cookieLease =
             if (downloadPreferences.cookies) leaseCookieFile(playlistURL) else null
         return try {
+            // alpha.14 init 门控：冷启动 init 未完成时先等（超时放行）。
+            NativeInitGate.awaitReadyBlocking()
             YoutubeDL.runCatching {
                 if (showToast) {
                     ToastUtil.makeToastSuspend(context.getString(R.string.fetching_playlist_info))
@@ -339,6 +377,7 @@ object DownloadUtil {
         val startedAt = SystemClock.elapsedRealtime()
         val cookieLease = if (preferences.cookies) leaseCookieFile(url) else null
         return try {
+            NativeInitGate.awaitReadyBlocking()
             with(preferences) {
                 runCatching {
                     YoutubeDL.getInstance()
@@ -822,6 +861,7 @@ object DownloadUtil {
         // 删除；无可用档案时不传 --cookies，不回落明文 cookies.txt。
         val cookieLease = if (downloadPreferences.cookies) leaseCookieFile(url) else null
         return try {
+            NativeInitGate.awaitReadyBlocking()
             with(downloadPreferences) {
                 val request = YoutubeDLRequest(url)
                 val pathBuilder = StringBuilder()
@@ -893,7 +933,9 @@ object DownloadUtil {
                             addOption("--no-playlist")
                         }
 
-                        if (aria2c) {
+                        // alpha.14 aria2c 懒 init：首次启用才 init；
+                        // init 失败回落内置下载器（+并发分片），不整单失败。
+                        if (aria2c && NativeInitGate.ensureAria2c(context)) {
                             enableAria2c()
                         } else if (concurrentFragments > 1) {
                             addOption("--concurrent-fragments", concurrentFragments)
@@ -1340,7 +1382,7 @@ object DownloadUtil {
                     YoutubeDLRequest(urlList).apply {
                         commandDirectory.takeIf { it.isNotEmpty() }?.let { addOption("-P", it) }
                         addOption("--newline")
-                        if (aria2c) {
+                        if (aria2c && NativeInitGate.ensureAria2c(context)) {
                             enableAria2c()
                         }
                         if (useDownloadArchive) {
@@ -1360,6 +1402,7 @@ object DownloadUtil {
                     }
                 }
 
+            NativeInitGate.awaitReadyBlocking()
             runCatching {
                 YoutubeDL.getInstance()
                     .execute(request = request, processId = taskId, callback = progressCallback)
@@ -1388,7 +1431,7 @@ object DownloadUtil {
                     YoutubeDLRequest(urlList).apply {
                         commandDirectory.takeIf { it.isNotEmpty() }?.let { addOption("-P", it) }
                         addOption("--newline")
-                        if (aria2c) {
+                        if (aria2c && NativeInitGate.ensureAria2c(context)) {
                             enableAria2c()
                         }
                         if (useDownloadArchive) {
@@ -1409,6 +1452,7 @@ object DownloadUtil {
 
                 onProcessStarted()
                 withContext(Dispatchers.Main) { onTaskStarted(template, url) }
+                NativeInitGate.awaitReadyBlocking()
                 runCatching {
                         val response =
                             YoutubeDL.getInstance().execute(request = request, processId = taskId) {

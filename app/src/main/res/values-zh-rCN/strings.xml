@@ -658,4 +658,15 @@
     <string name="tidedl_toggle_view">切换网格/列表视图</string>
     <string name="tidedl_filter_empty">这个筛选下还没有任务</string>
     <string name="tidedl_search_empty">没有匹配的下载记录</string>
+    <string name="tidedl_format_empty_title">没有可用格式</string>
+    <string name="tidedl_format_empty_desc">该链接没有返回可下载的格式。返回后可尝试预设下载、检查登录 Cookie 或更新 yt-dlp 后重试。</string>
+    <string name="tidedl_parse_failed_hint">没能解析这个链接。请检查网络；若站点需要登录，去 Cookies 页重新登录；或更新 yt-dlp 后重试。</string>
+    <string name="tidedl_show_error_details">查看错误详情</string>
+    <string name="tidedl_hide_error_details">收起错误详情</string>
+    <string name="tidedl_frame_reading">正在读取视频…</string>
+    <string name="tidedl_subscription_url_invalid">只支持 http/https 链接</string>
+    <string name="tidedl_subscription_disabled">已停用</string>
+    <string name="tidedl_playlist_empty_title">这个播放列表没有条目</string>
+    <string name="tidedl_playlist_empty_desc">返回检查链接、登录 Cookie 或更新 yt-dlp 后再试。</string>
+    <string name="tidedl_task_list_empty_hint">点右下角 + 用模板运行一条 yt-dlp 命令。</string>
 </resources>

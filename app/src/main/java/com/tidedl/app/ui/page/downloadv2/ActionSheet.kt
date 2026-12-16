@@ -29,6 +29,7 @@ import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material.icons.outlined.VideoFile
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -37,6 +38,7 @@ import androidx.compose.material3.SheetState
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -256,6 +258,32 @@ fun SheetContent(
     onDismissRequest: () -> Unit,
     onActionPost: (Task, UiAction) -> Unit,
 ) {
+    // 删除先确认，与主页滑动删除同一套文案，不再点按即删。
+    var showDeleteConfirm by remember { mutableStateOf(false) }
+    if (showDeleteConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirm = false },
+            title = { Text(stringResource(R.string.tidedl_delete_task_title)) },
+            text = {
+                Text(
+                    stringResource(R.string.tidedl_delete_task_desc) +
+                        "\n\n" + viewState.title
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showDeleteConfirm = false
+                    onActionPost(task, UiAction.Delete)
+                    onDismissRequest()
+                }) { Text(stringResource(R.string.delete)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteConfirm = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            },
+        )
+    }
 
     LazyColumn {
         item {
@@ -297,6 +325,7 @@ fun SheetContent(
                     viewState = viewState,
                     onDismissRequest = onDismissRequest,
                     onActionPost = onActionPost,
+                    onDeleteRequest = { showDeleteConfirm = true },
                 )
             }
         }
@@ -311,6 +340,10 @@ fun LazyListScope.ActionButtons(
     viewState: ViewState,
     onDismissRequest: () -> Unit,
     onActionPost: (Task, UiAction) -> Unit,
+    onDeleteRequest: () -> Unit = {
+        onActionPost(task, UiAction.Delete)
+        onDismissRequest()
+    },
 ) {
     when (downloadState) {
         is Canceled -> {
@@ -392,8 +425,7 @@ fun LazyListScope.ActionButtons(
     if (downloadState is DownloadState.Restartable || downloadState is Completed) {
         item(key = "DeleteButton") {
             DeleteButton(modifier = Modifier.animateItem()) {
-                onActionPost(task, UiAction.Delete)
-                onDismissRequest()
+                onDeleteRequest()
             }
         }
     }

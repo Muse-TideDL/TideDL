@@ -140,7 +140,10 @@ fun NavigationDrawer(
                                 onClick = { scope.launch { drawerState.open() } },
                                 modifier = Modifier.align(Alignment.CenterHorizontally),
                             ) {
-                                Icon(Icons.Outlined.Menu, null)
+                                Icon(
+                                    Icons.Outlined.Menu,
+                                    stringResource(R.string.show_navigation_drawer),
+                                )
                             }
                             Spacer(Modifier.weight(1f))
                             NavigationRailContent(

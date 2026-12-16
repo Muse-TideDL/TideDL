@@ -17,6 +17,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -56,6 +57,7 @@ import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.DoneAll
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.FlashOn
@@ -100,6 +102,8 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
@@ -390,7 +394,24 @@ private fun ErrorPage(modifier: Modifier = Modifier, state: Error, onActionPost:
                 }
             }
         }
-    Column(modifier = modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+    // 人话分类提示优先（YouTube 分类 / 登录失效），否则通用下一步；
+    // 原始错误折叠在详情里，message 为 null 时不显示字面量 "null"。
+    val rawMessage = state.throwable.message?.takeIf { it.isNotBlank() }
+    val hintRes = com.tidedl.core.engine.YoutubeFailureClassifier
+        .classifyForUrl(url, rawMessage)
+        ?.let { com.tidedl.app.tidedl.youtubeFailureHintRes(it) }
+        ?: if (rawMessage != null &&
+            com.tidedl.core.cookie.CookieHealth.looksLikeLoginFailure(rawMessage)
+        ) {
+            R.string.tidedl_cookie_relogin_hint
+        } else {
+            R.string.tidedl_parse_failed_hint
+        }
+    var showDetails by remember { mutableStateOf(false) }
+    Column(
+        modifier = modifier.fillMaxWidth().padding(horizontal = 20.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
         Icon(
             imageVector = Icons.Outlined.ErrorOutline,
             contentDescription = null,
@@ -402,26 +423,56 @@ private fun ErrorPage(modifier: Modifier = Modifier, state: Error, onActionPost:
             modifier = Modifier.padding(top = 12.dp),
         )
         Text(
-            text = state.throwable.message.toString(),
-            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+            text = stringResource(hintRes),
+            style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier =
-                Modifier.padding(vertical = 16.dp, horizontal = 20.dp)
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
-            maxLines = 20,
-            overflow = TextOverflow.Clip,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(top = 8.dp).fillMaxWidth(),
         )
+        TextButton(onClick = { showDetails = !showDetails }) {
+            Text(
+                stringResource(
+                    if (showDetails) R.string.tidedl_hide_error_details
+                    else R.string.tidedl_show_error_details
+                )
+            )
+            Icon(
+                imageVector = if (showDetails) Icons.Outlined.ExpandLess
+                else Icons.Outlined.ExpandMore,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+        if (showDetails) {
+            Text(
+                text = rawMessage ?: stringResource(R.string.unknown_error),
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontFamily = FontFamily.Monospace
+                ),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.fillMaxWidth()
+                    .heightIn(max = 240.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(bottom = 12.dp),
+                overflow = TextOverflow.Clip,
+            )
+        }
 
-        Row(modifier = Modifier) {
-            FilledTonalButton(onClick = { onActionPost(state.action) }) { Text("Retry") }
+        Row(
+            modifier = Modifier.padding(bottom = 16.dp)
+                .navigationBarsPadding()
+                .imePadding()
+        ) {
+            FilledTonalButton(onClick = { onActionPost(state.action) }) {
+                Text(stringResource(R.string.tidedl_failed_retry))
+            }
             Spacer(Modifier.width(8.dp))
             Button(
                 onClick = {
                     view.longPressHapticFeedback()
                     clipboardManager.setText(
                         AnnotatedString(
-                            App.getVersionReport() + "\nURL: ${url}\n${state.throwable.message}"
+                            App.getVersionReport() + "\nURL: ${url}\n${rawMessage ?: ""}"
                         )
                     )
                     ToastUtil.makeToast(R.string.error_copied)
@@ -582,24 +633,34 @@ fun FormatPage(
         if (state.imageOnly) {
             // 纯图片帖：没有视频格式页，直接展示图片勾选 + 下载按钮，
             // 不再出现空白页或只能看不能下。
+            // 与 ConfigurePage 同结构：内容独立滚动，按钮行粘底
+            // （navigationBars + ime），图片再多主按钮也不被挤出屏幕。
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(MaterialTheme.colorScheme.surfaceContainer)
-                    .verticalScroll(rememberScrollState())
-                    .padding(vertical = 16.dp)
             ) {
-                Header(
-                    modifier = Modifier.align(Alignment.CenterHorizontally),
-                    title = state.info.title.ifBlank {
-                        stringResource(R.string.tidedl_image)
-                    },
-                    icon = Icons.Outlined.Image,
-                )
-                TideDlPreviewNotes(state)
-                TideDlImageSelection(state, onActionPost)
+                Column(
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState())
+                        .padding(vertical = 16.dp)
+                ) {
+                    Header(
+                        modifier = Modifier.align(Alignment.CenterHorizontally),
+                        title = state.info.title.ifBlank {
+                            stringResource(R.string.tidedl_image)
+                        },
+                        icon = Icons.Outlined.Image,
+                    )
+                    TideDlPreviewNotes(state)
+                    TideDlImageSelection(state, onActionPost)
+                }
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 8.dp)
+                        .navigationBarsPadding()
+                        .imePadding(),
                     horizontalArrangement = Arrangement.End,
                 ) {
                     OutlinedButtonWithIcon(
@@ -774,7 +835,10 @@ private fun TideDlImageSelection(
                                 )
                             }
                         )
-                        .clickable {
+                        .toggleable(
+                            value = image.selected,
+                            role = Role.Checkbox,
+                        ) {
                             onActionPost(Action.ToggleImageSelection(image.index))
                         }
                         .padding(6.dp),
@@ -1084,7 +1148,8 @@ private fun ConfigurePage(
                     )
                     if (clipInput.isNotBlank() && clipValid) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth()
+                                .toggleable(value = clipPrecise) { clipPrecise = it },
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
@@ -1101,13 +1166,16 @@ private fun ConfigurePage(
                             Checkbox(
                                 checked = clipPrecise,
                                 onCheckedChange = { clipPrecise = it },
+                                modifier = Modifier.clearAndSetSemantics {},
                             )
                         }
                     }
                 }
                 if (selectedType == Video) {
                     Row(
-                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                            .toggleable(value = burnSubtitle) { burnSubtitle = it }
+                            .padding(top = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
@@ -1124,6 +1192,7 @@ private fun ConfigurePage(
                         Checkbox(
                             checked = burnSubtitle,
                             onCheckedChange = { burnSubtitle = it },
+                            modifier = Modifier.clearAndSetSemantics {},
                         )
                     }
                 }
