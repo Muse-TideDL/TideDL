@@ -48,6 +48,8 @@ class TideDlDatabaseTest {
         engine: EngineId = EngineId.YTDLP,
         selectedFormatId: String? = "137+140",
         status: TaskStatus = TaskStatus.QUEUED,
+        playlistIndex: Int? = 3,
+        extractAudioOverride: Boolean? = null,
     ) = DownloadTask(
         id = id,
         sourceUrl = normalizedUrl,
@@ -58,7 +60,8 @@ class TideDlDatabaseTest {
         status = status,
         mediaItemIds = listOf("a,b", "c"),
         hasInfo = true,
-        playlistIndex = 3,
+        playlistIndex = playlistIndex,
+        extractAudioOverride = extractAudioOverride,
     )
 
     @Before
@@ -102,15 +105,18 @@ class TideDlDatabaseTest {
 
     @Test
     fun dedupIndexReplaceSemantics_documentsSpec() {
-        // RoomSchema.upsertSql 是 INSERT OR REPLACE：同去重键（URL + 引擎 +
-        // 格式）的第二行不会抛异常，而是替换掉冲突行。去重真正靠
-        // TideDlSchedulerAdapter.enqueuePair 的应用层预查，不靠本索引抛错。
-        // 本测试锁定该语义：重复 upsert 后表里只有后写入的一行。
-        store.upsert(task(id = "task_1"))
-        store.upsert(task(id = "task_2"))
+        // alpha.14：唯一索引扩到去重身份全维度（URL + 引擎 + type + 格式 +
+        // playlistIndex + extractAudioOverride）。全维度相同且非 NULL 时
+        // INSERT OR REPLACE 替换冲突行；播放列表不同 index 各自独立成行，
+        // 不再互相吞掉。去重真正靠 Adapter 应用层预查，不靠本索引抛错。
+        store.upsert(task(id = "task_1", extractAudioOverride = false))
+        store.upsert(task(id = "task_2", extractAudioOverride = false))
         val all = store.getAll()
         assertEquals(1, all.size)
         assertEquals("task_2", all[0].id)
+        // 不同 playlistIndex：同 URL 同格式也并存（播放列表批量入队）。
+        store.upsert(task(id = "task_3", playlistIndex = 4, extractAudioOverride = false))
+        assertEquals(2, store.getAll().size)
     }
 
     @Test
