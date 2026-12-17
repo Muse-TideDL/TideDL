@@ -27,7 +27,7 @@
 
 ## 下载
 
-在 [Releases](https://github.com/Muse-TideDL/TideDL/releases) 页面下载最新预览版 APK（当前 v0.1.0-alpha.13）：arm64 包适合绝大多数手机。
+在 [Releases](https://github.com/Muse-TideDL/TideDL/releases) 页面下载最新预览版 APK（当前 v0.1.0-alpha.14，arm64 包约 69.3 MB）：arm64 包适合绝大多数手机。
 
 最低支持 Android 7.0（API 24）。
 
