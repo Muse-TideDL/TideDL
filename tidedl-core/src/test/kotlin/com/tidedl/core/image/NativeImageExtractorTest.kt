@@ -209,15 +209,30 @@ object NativeImageExtractorTest {
         val unselected = x4.images.mapIndexed { i, img -> if (i == 0) img.copy(selected = false) else img }
         h.eq("未勾选的图片不生成下载请求", 3, NativeImageExtractor.buildDownloadRequests(unselected, "1234567890", "x").size)
 
-        // --- M2 延期站点分支：Pixiv / DeviantArt / ArtStation / Danbooru / MangaDex / Reddit ---
+        // --- 图集策略分支（alpha.15）：Pixiv 单作品/Danbooru 单帖放行，
+        //     批量链接与整站延期站点仍延期 ---
         fun checkDeferred(url: String): M1GalleryCheck = M1GallerySupport.check(LinkRouter.route(url))
-        val pixiv = checkDeferred("https://www.pixiv.net/artworks/12345678")
-        h.check("Pixiv 走延期分支", pixiv is M1GalleryCheck.Deferred)
-        val pixivNotice = (pixiv as M1GalleryCheck.Deferred).notice
-        h.eq("Pixiv 提示文案", "该站点图集将于 M2 支持", pixivNotice.message)
-        h.eq("Pixiv 复制链接为归一化链接", "https://www.pixiv.net/artworks/12345678", pixivNotice.copyableUrl)
+        val pixivSingle = checkDeferred("https://www.pixiv.net/artworks/12345678")
+        h.check("Pixiv 单作品放行原生图集", pixivSingle is M1GalleryCheck.Supported)
+        h.eq(
+            "Pixiv 单作品引擎为 NATIVE_IMAGE",
+            EngineId.NATIVE_IMAGE, (pixivSingle as M1GalleryCheck.Supported).engine,
+        )
+        val pixivBatch = checkDeferred("https://www.pixiv.net/users/12345")
+        h.check("Pixiv 作者页（批量）走延期分支", pixivBatch is M1GalleryCheck.Deferred)
+        val pixivNotice = (pixivBatch as M1GalleryCheck.Deferred).notice
+        h.eq("Pixiv 批量提示文案", GallerySitePolicy.BATCH_DEFERRED_MESSAGE, pixivNotice.message)
+        h.eq("Pixiv 复制链接为归一化链接", "https://www.pixiv.net/users/12345", pixivNotice.copyableUrl)
         h.eq("Pixiv 按钮文案为复制链接", "复制链接", pixivNotice.actionLabel)
         h.eq("Pixiv 站点名", "Pixiv", pixivNotice.siteDisplayName)
+        h.check(
+            "Danbooru 单帖放行原生图集",
+            checkDeferred("https://danbooru.donmai.us/posts/1234567") is M1GalleryCheck.Supported,
+        )
+        h.check(
+            "Danbooru pool（批量）走延期分支",
+            checkDeferred("https://danbooru.donmai.us/pools/12345") is M1GalleryCheck.Deferred,
+        )
         h.check(
             "DeviantArt 走延期分支",
             checkDeferred("https://www.deviantart.com/artist/art/title-1234567890") is M1GalleryCheck.Deferred,
@@ -225,10 +240,6 @@ object NativeImageExtractorTest {
         h.check(
             "ArtStation 走延期分支",
             checkDeferred("https://www.artstation.com/artwork/abc123") is M1GalleryCheck.Deferred,
-        )
-        h.check(
-            "Danbooru（未收录域名）走延期分支",
-            checkDeferred("https://danbooru.donmai.us/posts/1234567") is M1GalleryCheck.Deferred,
         )
         h.check(
             "MangaDex 走延期分支",
@@ -255,7 +266,7 @@ object NativeImageExtractorTest {
             "YouTube 视频不归本策略管",
             M1GallerySupport.check(LinkRouter.route("https://www.youtube.com/watch?v=abc")) is M1GalleryCheck.NotGallery,
         )
-        // 拆分层防线：Pixiv 图集单任务不建任务，只给提示。
+        // 拆分层防线：Pixiv 单作品正常建任务，作者页批量不建任务只给提示。
         val pixivParent = DownloadTask.newQueued(
             sourceUrl = "https://www.pixiv.net/artworks/12345678",
             normalizedUrl = "https://www.pixiv.net/artworks/12345678",
@@ -265,18 +276,45 @@ object NativeImageExtractorTest {
             title = "Pixiv 插画",
         )
         val pixivPlan = MixedPostSplitter.single(
-            ProbeResult(sourceUrl = pixivParent.sourceUrl, siteId = "pixiv", title = "Pixiv 插画", author = null),
+            ProbeResult(
+                sourceUrl = pixivParent.sourceUrl, siteId = "pixiv",
+                title = "Pixiv 插画", author = null,
+                mediaItems = listOf(
+                    MediaItem(
+                        id = "img-0", kind = MediaKind.GALLERY,
+                        sourceRef = "https://i.pximg.net/img-original/img/x_p0.jpg",
+                        ext = "jpg", preferredEngine = EngineId.NATIVE_IMAGE,
+                    ),
+                ),
+            ),
             pixivParent,
         )
-        h.eq("Pixiv 图集不建下载任务", 0, pixivPlan.subtasks.size)
-        h.check("Pixiv 图集提示含 M2", pixivPlan.warnings.any { it.contains("将于 M2 支持") })
+        h.eq("Pixiv 单作品建 1 个下载任务", 1, pixivPlan.subtasks.size)
+        h.eq("Pixiv 单作品任务引擎为原生图片", EngineId.NATIVE_IMAGE, pixivPlan.subtasks[0].engine)
+        val pixivBatchParent = DownloadTask.newQueued(
+            sourceUrl = "https://www.pixiv.net/users/12345",
+            normalizedUrl = "https://www.pixiv.net/users/12345",
+            engine = EngineId.NATIVE_IMAGE,
+            type = MediaKind.GALLERY,
+            siteId = "pixiv",
+            title = "Pixiv 作者页",
+        )
+        val pixivBatchPlan = MixedPostSplitter.single(
+            ProbeResult(sourceUrl = pixivBatchParent.sourceUrl, siteId = "pixiv", title = "Pixiv 作者页", author = null),
+            pixivBatchParent,
+        )
+        h.eq("Pixiv 作者页批量不建下载任务", 0, pixivBatchPlan.subtasks.size)
+        h.check("Pixiv 批量提示说明单作品", pixivBatchPlan.warnings.any { it.contains("单个作品") })
 
         // --- NativeImageEngine.supports ---
         val nativeEngine = NativeImageEngine()
         h.check("原生引擎支持 X 帖子", nativeEngine.supports("https://x.com/user/status/1234567890"))
         h.check("原生引擎支持 Instagram 帖子", nativeEngine.supports("https://www.instagram.com/p/ABC123/"))
         h.check("原生引擎支持直链图片", nativeEngine.supports("https://cdn.example.com/a/photo.jpg"))
-        h.check("原生引擎不支持 Pixiv", !nativeEngine.supports("https://www.pixiv.net/artworks/12345678"))
+        h.check("原生引擎支持 Pixiv 单作品", nativeEngine.supports("https://www.pixiv.net/artworks/12345678"))
+        h.check("原生引擎不支持 Pixiv 作者页批量", !nativeEngine.supports("https://www.pixiv.net/users/12345"))
+        h.check("原生引擎支持 Danbooru 单帖", nativeEngine.supports("https://danbooru.donmai.us/posts/1234567"))
+        h.check("原生引擎不支持 Danbooru 标签批量", !nativeEngine.supports("https://danbooru.donmai.us/posts?tags=landscape"))
         h.check("原生引擎不支持 YouTube 视频", !nativeEngine.supports("https://www.youtube.com/watch?v=abc"))
         h.eq("原生引擎无独立内核版本", "builtin", nativeEngine.version())
         h.check("原生引擎不走内核更新通道", !nativeEngine.checkForUpdate().updateAvailable)

@@ -214,13 +214,44 @@ object LinkRouter {
                     Triple(MediaKind.GALLERY, EngineKind.GALLERYDL, seg.getOrNull(0))
                 else -> Triple(site.defaultKind, site.defaultEngine, null)
             }
-            "pixiv" -> when {
-                seg.getOrNull(0) == "novel" ->
-                    Triple(MediaKind.UNSUPPORTED, EngineKind.NONE, null) // 小说为文本，不下载
-                seg.getOrNull(0) == "artworks" ->
-                    Triple(MediaKind.GALLERY, EngineKind.GALLERYDL, seg.getOrNull(1))
-                seg.getOrNull(0) in setOf("users", "tags") ->
-                    Triple(MediaKind.GALLERY, EngineKind.GALLERYDL, seg.getOrNull(1))
+            "pixiv" -> {
+                // 语言前缀 /en/artworks/… 先剥掉；单作品 vs 批量的
+                // 精确分类在 GallerySitePolicy，这里只给 kind/postId。
+                val pseg = if (seg.size >= 2 && seg[0].lowercase() in
+                    setOf("en", "ja", "zh", "zh-tw", "ko")
+                ) seg.drop(1) else seg
+                when {
+                    pseg.getOrNull(0) == "novel" ->
+                        Triple(MediaKind.UNSUPPORTED, EngineKind.NONE, null) // 小说为文本，不下载
+                    pseg.getOrNull(0) == "artworks" &&
+                        pseg.getOrNull(1)?.all { it.isDigit() } == true ->
+                        Triple(MediaKind.GALLERY, EngineKind.GALLERYDL, pseg.getOrNull(1))
+                    // 旧式单作品：member_illust.php?illust_id=123
+                    pseg.getOrNull(0) == "member_illust.php" &&
+                        url.queryParam("illust_id")?.all { it.isDigit() } == true ->
+                        Triple(MediaKind.GALLERY, EngineKind.GALLERYDL, url.queryParam("illust_id"))
+                    // 作者页/标签/收藏/排行等批量集合（alpha.15 仍延期，
+                    // M1GallerySupport.check 给提示，postId 不冒充帖子 ID）。
+                    pseg.getOrNull(0) in setOf(
+                        "users", "tags", "bookmark.php", "member.php",
+                        "ranking.php", "search.php", "discovery", "following",
+                    ) -> Triple(MediaKind.PLAYLIST, EngineKind.GALLERYDL, null)
+                    else -> Triple(site.defaultKind, site.defaultEngine, null)
+                }
+            }
+            "danbooru" -> when {
+                // 单帖：/posts/{id}（可带 query）或用户粘贴的 /posts/{id}.json。
+                seg.getOrNull(0) == "posts" && seg.size == 2 &&
+                    seg[1].removeSuffix(".json").all { it.isDigit() } ->
+                    Triple(
+                        MediaKind.GALLERY, EngineKind.GALLERYDL,
+                        seg[1].removeSuffix(".json"),
+                    )
+                // 标签列表/pool/作者/收藏等批量集合（alpha.15 仍延期）。
+                seg.getOrNull(0) in setOf(
+                    "posts", "posts.json", "pools", "tags", "artists",
+                    "users", "favorites", "post_versions",
+                ) -> Triple(MediaKind.PLAYLIST, EngineKind.GALLERYDL, null)
                 else -> Triple(site.defaultKind, site.defaultEngine, null)
             }
             "reddit" -> when {

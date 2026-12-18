@@ -11,6 +11,7 @@ import com.tidedl.core.cookie.CookieEntry
 import com.tidedl.core.cookie.CookieVault
 import com.tidedl.core.engine.DownloadOptions
 import com.tidedl.core.engine.ProgressListener
+import com.tidedl.core.image.GallerySitePolicy
 import com.tidedl.core.image.ImageDownloadResult
 import com.tidedl.core.image.ImageHttpClient
 import com.tidedl.core.image.ImageHttpRequest
@@ -143,16 +144,57 @@ class TideDlImageExecutor(
     override fun cancel(taskId: String): Boolean =
         activeEngines[taskId]?.cancel(taskId) ?: false
 
-    /** 该任务站点的 Cookie 档案（无档案/解密失败为空列表，按未登录下图）。 */
+    /**
+     * 该任务站点的 Cookie 档案（无档案/解密失败为空列表，按未登录下图）。
+     * Danbooru 旧档案可能存于域名键，新键为空时回退（与
+     * SiteGalleryFetcher 同口径）；图片 CDN host 不匹配站点 Cookie
+     * 时过滤层自然不发，这里只是把候选集备齐。
+     */
     private fun loadTaskCookies(task: DownloadTask): List<CookieEntry> {
         val siteKey = bridge.cookieSiteKey(task.normalizedUrl)
-        return runCatching { cookieVault.loadCookies(siteKey) }
-            .onFailure { Log.w(TAG, "读取图片任务 Cookie 档案失败，按未登录继续", it) }
-            .getOrNull()
-            .orEmpty()
+        val keys = if (siteKey == "danbooru") {
+            listOf("danbooru", "danbooru.donmai.us")
+        } else {
+            listOf(siteKey)
+        }
+        for (key in keys) {
+            val cookies = runCatching { cookieVault.loadCookies(key) }
+                .onFailure { Log.w(TAG, "读取图片任务 Cookie 档案失败，按未登录继续", it) }
+                .getOrNull()
+                .orEmpty()
+            if (cookies.isNotEmpty()) return cookies
+        }
+        return emptyList()
     }
 
     override fun rebuildRequests(task: DownloadTask): List<ImageDownloadRequest>? {
+        // alpha.15 原生图集：重启恢复时重跑站点 ajax 重建（原图 URL
+        // 可能过期/轮换，不复用旧直链），保留 mediaItemIds 勾选过滤。
+        val route = bridge.route(task.normalizedUrl)
+        if (bridge.isSiteGallery(route)) {
+            return when (val result = bridge.fetchSiteGalleryPreview(route)) {
+                is SiteGalleryPreview.Success -> {
+                    val requests = GallerySitePolicy.buildDownloadRequests(
+                        result.work,
+                        selectedOnly = false,
+                    )
+                    if (task.mediaItemIds.isEmpty()) {
+                        requests
+                    } else {
+                        requests.filter { "img-${it.image.index}" in task.mediaItemIds }
+                    }
+                }
+                is SiteGalleryPreview.Failure -> {
+                    Log.w(
+                        TAG,
+                        "图集任务重建失败：${task.id} ${result.failure.kind} " +
+                            result.failure.message,
+                    )
+                    null
+                }
+                SiteGalleryPreview.NotSiteGallery -> null
+            }
+        }
         // 直链图片：不需要 yt-dlp，直接由链接本身重建。
         // 注：siteId 是跨模块的公开属性，编译器不做智能转换，先存局部变量。
         val siteId = task.siteId
@@ -220,12 +262,16 @@ class TideDlImageExecutor(
 }
 
 /**
- * 按请求 host 过滤 Cookie 的传输层包装（alpha.14）。
+ * 按请求 host 过滤 Cookie 的传输层包装（alpha.14；alpha.15 扩展
+ * Referer 策略）。
  *
  * core 的 downloadImages 只接受一份共享 headers，无法表达
  * “每个请求带不同 Cookie”；故 Cookie 不走 headers，改在这里
- * 每个请求发出前按其 URL 计算：先剥掉调用方可能带入的 Cookie 头
- * （防共享头残留），再注入本 host 应得的那一份。
+ * 每个请求发出前按其 URL 计算：先剥掉调用方可能带入的 Cookie /
+ * Referer 头（防共享头残留、把 Referer 泄给无关 CDN），再按
+ * host 注入本请求应得的 Cookie，并按 core 策略仅为 pximg 域
+ * 注入 Pixiv Referer（无 Referer 时 pximg 原图 403）。
+ * pximg 只加 Referer、绝不带 Cookie（图片 CDN 不需要登录态）。
  */
 class CookieFilteringImageHttpClient(
     private val delegate: ImageHttpClient,
@@ -233,11 +279,15 @@ class CookieFilteringImageHttpClient(
 ) : ImageHttpClient {
     override fun get(request: ImageHttpRequest): ImageHttpResponse {
         val headers = request.headers.filterKeys {
-            !it.equals("Cookie", ignoreCase = true)
+            !it.equals("Cookie", ignoreCase = true) &&
+                !it.equals("Referer", ignoreCase = true)
         }.toMutableMap()
-        TideDlImageExecutor.cookieHeaderFor(request.url, cookies)?.let {
-            headers["Cookie"] = it
+        if (!GallerySitePolicy.needsPixivReferer(request.url)) {
+            TideDlImageExecutor.cookieHeaderFor(request.url, cookies)?.let {
+                headers["Cookie"] = it
+            }
         }
+        headers.putAll(GallerySitePolicy.headersForImageUrl(request.url))
         return delegate.get(request.copy(headers = headers))
     }
 }

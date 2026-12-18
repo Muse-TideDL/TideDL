@@ -24,6 +24,7 @@ import com.tidedl.app.tidedl.OkHttpImageHttpClient
 import com.tidedl.app.tidedl.SharedPrefsCookieStore
 import com.tidedl.app.tidedl.SharedPrefsRestoreModeStore
 import com.tidedl.app.tidedl.NativeInitGate
+import com.tidedl.app.tidedl.SiteGalleryFetcher
 import com.tidedl.app.tidedl.TideDlBridge
 import com.tidedl.app.tidedl.TideDlCookieFiles
 import com.tidedl.app.tidedl.TideDlImageExecutor
@@ -110,7 +111,9 @@ class App : Application() {
                     }
                     single { YtDlpEngine() }
                     single { TideDlCookieFiles(androidContext(), get()) }
-                    single { TideDlBridge(androidContext(), get(), get()) }
+                    // alpha.15 原生图集（Pixiv 单作品/Danbooru 单帖）ajax 抓取。
+                    single { SiteGalleryFetcher(get()) }
+                    single { TideDlBridge(androidContext(), get(), get(), get()) }
                     // TideDL 图片下载器（M1）：OkHttp 传输 + 原生图片引擎 +
                     // 执行器（Cookie 头按域名匹配、入库历史 + 媒体库扫描）。
                     // 按接口类型注册：引擎要 ImageHttpClient、适配器要 ImageTaskRunner。

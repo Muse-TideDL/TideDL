@@ -1,6 +1,8 @@
 package com.tidedl.core.queue
 
 import com.tidedl.core.engine.EngineId
+import com.tidedl.core.image.GallerySitePolicy
+import com.tidedl.core.router.LinkRouter
 import com.tidedl.core.router.MediaKind
 
 /**
@@ -328,6 +330,35 @@ object DuplicatePolicy {
     private fun formatsCompatible(a: String?, b: String?): Boolean {
         if (a.isNullOrBlank() || b.isNullOrBlank()) return true
         return a == b
+    }
+}
+
+/**
+ * 从链接提取重复检查身份（siteId + postId），供填充
+ * [DownloadCandidate] / [ExistingDownload] 的 siteId/postId：
+ *
+ * - Pixiv 单作品 / Danbooru 单帖走 [GallerySitePolicy.identityForUrl]：
+ *   旧式 member_illust.php、语言前缀、带 query 的分享链接与规范链接
+ *   提取出同一身份；作者页/标签/pool 等批量链接返回 null
+ *   （批量 ID 不是帖子身份，不能拿来误拦单作品）。
+ * - 其余站点走 [LinkRouter] 的 site/postId（如 X status、YouTube v）；
+ *   路由未提取到 postId 时返回 null，调用方退回 normalizedUrl 判定。
+ */
+object DownloadIdentityExtractor {
+
+    /** 返回 (siteId, postId)；提取不到返回 null。 */
+    fun sitePostIdForUrl(url: String): Pair<String, String>? {
+        GallerySitePolicy.identityForUrl(url)?.let { return it.siteId to it.postId }
+        // Pixiv/Danbooru 的批量/不支持链接不退回路由 postId，避免误认身份。
+        if (GallerySitePolicy.classify(url) !is
+            com.tidedl.core.image.GalleryLink.NotGallerySite
+        ) {
+            return null
+        }
+        val route = LinkRouter.route(url)
+        val siteId = route.site?.id ?: return null
+        val postId = route.postId?.takeIf { it.isNotBlank() } ?: return null
+        return siteId to postId
     }
 }
 

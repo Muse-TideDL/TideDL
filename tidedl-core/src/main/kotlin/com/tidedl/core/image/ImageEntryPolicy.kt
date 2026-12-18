@@ -15,8 +15,10 @@ import com.tidedl.core.router.RouteResult
  * 2. [presetPlan]：预设一键下载时图片怎么处理（不许静默丢图）。
  * 3. [probeFailureFallback]：probe 失败时是否回落到图片流程。
  *
- * 诚实边界不变：M2 延期站点（Pixiv 等，见 [M1GallerySupport]）只提示、
- * 不假装支持；直链图片不受延期策略限制。
+ * 诚实边界不变：延期图集（整站延期站点、Pixiv/Danbooru 批量链接，
+ * 见 [M1GallerySupport]）只提示、不假装支持；Pixiv 单作品 /
+ * Danbooru 单帖（alpha.15 原生图集）按普通图集走提示/probe 流程；
+ * 直链图片不受延期策略限制。
  */
 object ImageEntryPolicy {
 
@@ -31,7 +33,7 @@ object ImageEntryPolicy {
         /** 混合帖：视频与图片一起下，图片可在格式页勾选。 */
         MIXED_POST,
 
-        /** 延期站点图集：如实提示 M2 支持。 */
+        /** 延期图集：如实提示（整站延期为 M2 支持，批量链接为批量延期说明）。 */
         DEFERRED,
 
         /** 与图片无关（普通视频/音频/未知站）：不显示图片提示。 */
@@ -60,7 +62,7 @@ object ImageEntryPolicy {
          */
         PROBE_THEN_DOWNLOAD,
 
-        /** 延期站点图集：提示 M2，不建任务。 */
+        /** 延期图集：提示延期原因，不建任务。 */
         DEFERRED_NOTICE,
 
         /** 与图片无关：按原视频/音频预设走。 */
@@ -72,7 +74,7 @@ object ImageEntryPolicy {
         /** 提取到了图片：进图片勾选页（纯图片模式）。 */
         IMAGE_SELECTION,
 
-        /** 延期站点：展示 M2 提示而不是通用报错。 */
+        /** 延期图集：展示延期提示而不是通用报错。 */
         DEFERRED_NOTICE,
 
         /** 无图片可回落：展示原 probe 错误。 */

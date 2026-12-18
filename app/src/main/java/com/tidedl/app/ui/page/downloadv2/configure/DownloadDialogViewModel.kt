@@ -10,6 +10,7 @@ import com.tidedl.app.database.objects.CommandTemplate
 import com.tidedl.app.download.DownloaderV2
 import com.tidedl.app.download.Task
 import com.tidedl.app.tidedl.FailedLinkStore
+import com.tidedl.app.tidedl.SiteGalleryPreview
 import com.tidedl.app.tidedl.TideDlBridge
 import com.tidedl.app.tidedl.TideDlSchedulerAdapter
 import com.tidedl.app.util.DownloadUtil
@@ -18,7 +19,9 @@ import com.tidedl.app.util.VideoInfo
 import com.tidedl.app.util.makeToast
 import com.tidedl.core.engine.EngineId
 import com.tidedl.core.engine.SplitPlan
+import com.tidedl.core.image.GalleryErrorKind
 import com.tidedl.core.image.ImageEntryPolicy
+import com.tidedl.core.image.UnsupportedGalleryNotice
 import com.tidedl.core.router.RouteResult
 import com.tidedl.core.preview.PreviewModel
 import com.tidedl.core.queue.DownloadCandidate
@@ -248,14 +251,71 @@ class DownloadDialogViewModel(
             previewModel = preview,
             suggestedOutputPath = tideDlBridge.suggestedOutputPath(info, audioOnly),
             splitPlan = splitPlan,
-            notice = tideDlBridge.deferredNotice(route)?.let {
-                App.context.getString(
-                    R.string.tidedl_detected_deferred,
-                    it.siteDisplayName,
-                )
-            },
+            notice = tideDlBridge.deferredNotice(route)?.let { deferredMessage(it) },
         )
     }
+
+    /**
+     * 延期提示文案（alpha.15）：Pixiv/Danbooru 单作品已支持，延期
+     * 只剩作者页/标签/pool 等批量页，文案如实区分；整站延期站点
+     * （DeviantArt 等）保留 M2 文案。
+     */
+    private fun deferredMessage(notice: UnsupportedGalleryNotice): String =
+        App.context.getString(
+            if (notice.siteId in setOf("pixiv", "danbooru")) {
+                R.string.tidedl_gallery_batch_deferred
+            } else {
+                R.string.tidedl_detected_deferred
+            },
+            notice.siteDisplayName,
+        )
+
+    /** 原生图集失败文案：按 core GalleryErrorKind 映射字符串资源。 */
+    private fun galleryFailureMessage(result: SiteGalleryPreview.Failure): String {
+        val siteName = result.site.displayName
+        return when (result.failure.kind) {
+            GalleryErrorKind.LOGIN_REQUIRED ->
+                App.context.getString(R.string.tidedl_gallery_login_required, siteName)
+            GalleryErrorKind.NOT_FOUND_OR_DELETED ->
+                App.context.getString(R.string.tidedl_gallery_not_found, siteName)
+            GalleryErrorKind.UGOIRA_UNSUPPORTED ->
+                App.context.getString(R.string.tidedl_gallery_ugoira_unsupported)
+            GalleryErrorKind.UNSUPPORTED_MEDIA ->
+                App.context.getString(R.string.tidedl_gallery_unsupported_media)
+            GalleryErrorKind.API_CHANGED ->
+                App.context.getString(R.string.tidedl_gallery_api_changed, siteName)
+            GalleryErrorKind.NETWORK ->
+                App.context.getString(R.string.tidedl_gallery_network_failed)
+        }
+    }
+
+    /**
+     * 原生图集选择（alpha.15）：Pixiv 单作品/Danbooru 单帖走站点
+     * ajax，不经 yt-dlp。返回 (selection, failure)：非图集站点
+     * 两者皆 null；失败时 selection 为 null、failure 带分类。
+     * 必须在 IO 线程调用（含阻塞 ajax）。
+     */
+    private fun siteGallerySelection(
+        route: RouteResult,
+    ): Pair<SelectionState.FormatSelection?, SiteGalleryPreview.Failure?> =
+        when (val result = tideDlBridge.fetchSiteGalleryPreview(route)) {
+            is SiteGalleryPreview.Success -> SelectionState.FormatSelection(
+                info = VideoInfo(
+                    id = result.work.postId,
+                    title = result.work.title,
+                    formats = emptyList(),
+                    thumbnail = result.preview.coverUrl,
+                    uploader = result.work.author,
+                    webpageUrl = result.preview.sourceUrl,
+                    originalUrl = result.preview.sourceUrl,
+                ),
+                previewModel = result.preview,
+                splitPlan = result.splitPlan,
+                notice = App.context.getString(R.string.tidedl_image_only_note),
+            ) to null
+            is SiteGalleryPreview.Failure -> null to result
+            SiteGalleryPreview.NotSiteGallery -> null to null
+        }
 
     /**
      * probe 失败后的图片兜底（第五轮断头路修复）：直链图片直接成图；
@@ -285,6 +345,19 @@ class DownloadDialogViewModel(
                 splitPlan = splitPlan,
                 notice = App.context.getString(R.string.tidedl_image_only_note),
             )
+        }
+        // alpha.15 原生图集：先站点 ajax，不跑 yt-dlp dump；
+        // ajax 失败返回 null，调用方展示原错误（分类记日志）。
+        if (tideDlBridge.isSiteGallery(route)) {
+            val (selection, failure) = siteGallerySelection(route)
+            if (failure != null) {
+                Log.w(
+                    TAG,
+                    "原生图集兜底失败：$url ${failure.failure.kind} " +
+                        failure.failure.message,
+                )
+            }
+            return selection
         }
         if (hint != ImageEntryPolicy.Hint.GALLERY && hint != ImageEntryPolicy.Hint.MIXED_POST) {
             return null
@@ -321,7 +394,7 @@ class DownloadDialogViewModel(
         return SheetState.Error(
             action = action,
             throwable = IllegalStateException(
-                App.context.getString(R.string.tidedl_detected_deferred, notice.siteDisplayName)
+                deferredMessage(notice)
             ),
         )
     }
@@ -414,6 +487,40 @@ class DownloadDialogViewModel(
             mSheetStateFlow.update { SheetState.Loading(taskKey = "FetchFormat_$url", job = job) }
             return
         }
+        // alpha.15 原生图集：Pixiv 单作品/Danbooru 单帖排在 yt-dlp
+        // 前短路，走站点 ajax；失败按分类文案报错并保存失败链接。
+        if (tideDlBridge.isSiteGallery(route)) {
+            val job = viewModelScope.launch(Dispatchers.IO) {
+                val (selection, failure) = siteGallerySelection(route)
+                if (selection == null && failure != null) {
+                    recordFailedLink(
+                        url, route,
+                        "gallery ${failure.failure.kind}: ${failure.failure.message}",
+                        "fetch-format-gallery",
+                    )
+                }
+                withContext(Dispatchers.Main) {
+                    if (selection != null) {
+                        mSelectionStateFlow.update { selection }
+                        hideDialog()
+                    } else {
+                        mSheetStateFlow.update {
+                            SheetState.Error(
+                                action,
+                                IllegalStateException(
+                                    failure?.let { galleryFailureMessage(it) }
+                                        ?: App.context.getString(
+                                            R.string.tidedl_no_images_found
+                                        )
+                                ),
+                            )
+                        }
+                    }
+                }
+            }
+            mSheetStateFlow.update { SheetState.Loading(taskKey = "FetchFormat_$url", job = job) }
+            return
+        }
         deferredError(route, action)?.let {
             mSheetStateFlow.update { it }
             return
@@ -493,6 +600,24 @@ class DownloadDialogViewModel(
                 it.previewModel?.sourceUrl == route.normalizedUrl
         }
         if (matching != null) return matching to false
+        // alpha.15 原生图集：排在 yt-dlp probe 前短路走站点 ajax；
+        // 失败保存失败链接并按分类 toast，返回 probeFailed=true
+        // 让调用方走既有失败路径（不建注定失败的视频任务）。
+        if (tideDlBridge.isSiteGallery(route)) {
+            val (selection, failure) = siteGallerySelection(route)
+            if (selection != null) return selection to false
+            if (failure != null) {
+                recordFailedLink(
+                    url, route,
+                    "gallery ${failure.failure.kind}: ${failure.failure.message}",
+                    "preset-gallery",
+                )
+                viewModelScope.launch(Dispatchers.Main) {
+                    App.context.makeToast(galleryFailureMessage(failure))
+                }
+            }
+            return null to true
+        }
         if (tideDlBridge.imageHint(route).hint == ImageEntryPolicy.Hint.DIRECT_IMAGE) {
             return imageFallbackSelection(url, preferences) to false
         }
@@ -676,10 +801,7 @@ class DownloadDialogViewModel(
                         val notice = tideDlBridge.deferredNotice(route)
                         if (notice != null) {
                             toastOnMain(
-                                App.context.getString(
-                                    R.string.tidedl_detected_deferred,
-                                    notice.siteDisplayName,
-                                )
+                                deferredMessage(notice)
                             )
                         }
                         recordFailedLink(url, route, "deferred gallery (M2)", "quick")
@@ -734,10 +856,7 @@ class DownloadDialogViewModel(
                             val notice = tideDlBridge.deferredNotice(route)
                             if (notice != null) {
                                 toastOnMain(
-                                    App.context.getString(
-                                        R.string.tidedl_detected_deferred,
-                                        notice.siteDisplayName,
-                                    )
+                                    deferredMessage(notice)
                                 )
                             }
                         }
@@ -894,10 +1013,7 @@ class DownloadDialogViewModel(
                     val notice = tideDlBridge.deferredNotice(route)
                     if (notice != null) {
                         toastOnMain(
-                            App.context.getString(
-                                R.string.tidedl_detected_deferred,
-                                notice.siteDisplayName,
-                            )
+                            deferredMessage(notice)
                         )
                     }
                     if (route.kind == MediaKind.GALLERY || imageOnly) return@forEach
@@ -1046,10 +1162,16 @@ class DownloadDialogViewModel(
             Log.i(TAG, "图片子任务无已选图片，跳过：${imageSubtask.normalizedUrl}")
             return false
         }
+        // mediaItemIds 同步为实际勾选集：重启重建按它过滤，
+        // 不能把用户未勾选的图又下回来（alpha.15 图集同理）。
+        val selectedTask = imageSubtask.copy(
+            mediaItemIds = requests.map { "img-${it.image.index}" },
+            mediaItemCount = requests.size,
+        )
         val task = if (scheduledAtMillis > 0L) {
-            imageSubtask.copy(scheduledAtMillis = scheduledAtMillis)
+            selectedTask.copy(scheduledAtMillis = scheduledAtMillis)
         } else {
-            imageSubtask
+            selectedTask
         }
         return adapter.enqueueImageTask(task, requests)
             .onFailure { Log.w(TAG, "图片子任务入队失败：${imageSubtask.normalizedUrl}", it) }

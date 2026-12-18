@@ -30,6 +30,14 @@ data class ImageItem(
     val siteId: String? = null,
     /** 已知的文件大小（字节），未知为 null；预览页大小预估用。 */
     val fileSizeBytes: Long? = null,
+    /**
+     * 预览图地址（alpha.15 图集站点：Pixiv regular/small、
+     * Danbooru large/preview）；未知为 null，UI 回退用 [url]。
+     * 预览图不是原图，下载仍走 [url]；pximg 域预览同样需要
+     * Referer（见 GallerySitePolicy.headersForImageUrl）。
+     * 追加在参数表末尾，旧调用方位置参数不受影响。
+     */
+    val previewUrl: String? = null,
 ) {
     /** 每张图下标注的分辨率，如 "1200×900"；未知时标“未知分辨率”。 */
     val resolutionLabel: String

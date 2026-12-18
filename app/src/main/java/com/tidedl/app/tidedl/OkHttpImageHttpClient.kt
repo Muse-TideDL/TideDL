@@ -19,7 +19,8 @@ import java.io.ByteArrayInputStream
  * alpha.14 重定向口径：不再用 OkHttp 默认自动跟随——默认跟随会把
  * 初始请求上的 Cookie 头原样带到重定向后的任意 host（登录态泄露
  * 给 CDN/第三方）。改为手动跟随（最多 [MAX_REDIRECTS] 跳）：
- * 跨 host 或 https→http 降级时剥离 Cookie 与 Authorization，
+ * 跨 host 或 https→http 降级时剥离 Cookie、Authorization 与
+ * Referer（alpha.15：pximg 的 Pixiv Referer 同样不跟去别的 host），
  * 同 host 跳转保留。Range 头全程保留（断点续传语义不变）。
  */
 class OkHttpImageHttpClient(
@@ -60,7 +61,8 @@ class OkHttpImageHttpClient(
                     // 登录态不跟去别的 host（也不降级到明文 http）。
                     headers = headers.filterKeys { name ->
                         !name.equals("Cookie", ignoreCase = true) &&
-                            !name.equals("Authorization", ignoreCase = true)
+                            !name.equals("Authorization", ignoreCase = true) &&
+                            !name.equals("Referer", ignoreCase = true)
                     }
                 }
                 url = next.toString()

@@ -471,6 +471,13 @@
     <string name="tidedl_no_images_found">No downloadable images were found in this link</string>
     <string name="tidedl_resolving_link">Resolving link, download will start in a moment…</string>
     <string name="tidedl_images_probe_failed">Could not detect images; downloading the video only. Try Custom to retry image detection</string>
+    <string name="tidedl_gallery_login_required">This work requires login or permission. Log in to %1$s in Settings &gt; Cookies, then try again</string>
+    <string name="tidedl_gallery_not_found">This %1$s work does not exist or has been deleted</string>
+    <string name="tidedl_gallery_ugoira_unsupported">This is a Pixiv animated work (ugoira) and cannot be downloaded yet</string>
+    <string name="tidedl_gallery_unsupported_media">This post is a video or animated file and cannot be downloaded as an image yet</string>
+    <string name="tidedl_gallery_api_changed">The %1$s API returned something unexpected and may have changed. Update the app and try again</string>
+    <string name="tidedl_gallery_network_failed">Network request failed. Check your connection and try again</string>
+    <string name="tidedl_gallery_batch_deferred">%1$s author, tag and collection pages are not supported yet — paste a single work/post link</string>
     <string name="tidedl_image_only_note">Pure image post — select images below to download</string>
     <string name="tidedl_home_subtitle">Video · Audio · Images</string>
     <string name="tidedl_empty_hint">Paste a video, audio or image link to start your first download</string>

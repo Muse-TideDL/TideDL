@@ -16,6 +16,7 @@ import coil.compose.AsyncImagePainter
 import coil.imageLoader
 import coil.request.ImageRequest
 import com.tidedl.app.R
+import com.tidedl.core.image.GallerySitePolicy
 
 @Composable
 fun AsyncImageImpl(
@@ -44,7 +45,18 @@ fun AsyncImageImpl(
         )
     else
         coil.compose.AsyncImage(
-            model = ImageRequest.Builder(LocalContext.current).data(model).crossfade(true).build(),
+            model = ImageRequest.Builder(LocalContext.current)
+                .data(model)
+                .crossfade(true)
+                .apply {
+                    // alpha.15：pximg 域预览/封面必须带 Pixiv Referer
+                    // 否则 403；host 门控（core 策略），不带 Cookie，
+                    // 其他站点图片不加任何头。
+                    if (model is String && GallerySitePolicy.needsPixivReferer(model)) {
+                        addHeader("Referer", GallerySitePolicy.PIXIV_REFERER)
+                    }
+                }
+                .build(),
             contentDescription = contentDescription,
             imageLoader = LocalContext.current.imageLoader,
             modifier = modifier,

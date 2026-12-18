@@ -82,7 +82,19 @@ object SiteCatalog {
         displayName = "Pixiv",
         hosts = listOf("pixiv.net", "*.pixiv.net"),
         defaultKind = MediaKind.GALLERY,
+        // alpha.15 起单作品走原生图集（GallerySitePolicy），批量仍延期；
+        // EngineKind 无原生图片枚举，路由层仍报 GALLERYDL 占位，
+        // 实际放行/延期判定以 M1GallerySupport.check 为准。
         defaultEngine = EngineKind.GALLERYDL,
+        note = "单作品原生图集支持，作者页/标签等批量延期",
+    )
+    val DANBOORU = Site(
+        id = "danbooru",
+        displayName = "Danbooru",
+        hosts = listOf("danbooru.donmai.us"),
+        defaultKind = MediaKind.GALLERY,
+        defaultEngine = EngineKind.GALLERYDL,
+        note = "单帖原生图集支持，标签/pool 等批量延期",
     )
     val REDDIT = Site(
         id = "reddit",
@@ -196,7 +208,7 @@ object SiteCatalog {
 
     /** 所有站点，按收录顺序。新增站点：在此加一条记录，并在 LinkRouter 里补路径规则（如需）。 */
     val ALL: List<Site> = listOf(
-        YOUTUBE, BILIBILI, TIKTOK, X, INSTAGRAM, PIXIV, REDDIT, VIMEO,
+        YOUTUBE, BILIBILI, TIKTOK, X, INSTAGRAM, PIXIV, DANBOORU, REDDIT, VIMEO,
         SOUNDCLOUD, NICOVIDEO, TWITCH, DAILYMOTION, FACEBOOK, WEIBO,
         XIAOHONGSHU, DOUYIN, KUAISHOU, DEVIANTART, ARTSTATION, PINTEREST, TUMBLR,
     )
@@ -210,6 +222,10 @@ object SiteCatalog {
      * 其他值原样拼 https（打不开时用户可在对话框里改 URL）。
      */
     fun loginUrlForSiteKey(siteKey: String): String {
+        // Pixiv 定向 www：ajax 在 www.pixiv.net，登录档案的 Cookie
+        // domain 须能匹配该 host（裸域 pixiv.net 的精确域 Cookie
+        // 发不到 www 子域，登录墙会误判未登录）。
+        if (siteKey == "pixiv") return "https://www.pixiv.net"
         val host = findById(siteKey)?.hosts?.firstOrNull { !it.startsWith("*.") } ?: siteKey
         return if (host.startsWith("http://") || host.startsWith("https://")) host
         else "https://$host"

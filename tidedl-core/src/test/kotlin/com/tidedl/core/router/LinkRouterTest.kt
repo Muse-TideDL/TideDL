@@ -49,7 +49,15 @@ object LinkRouterTest {
         Case("https://www.instagram.com/someuser/", MediaKind.GALLERY, EngineKind.GALLERYDL, "someuser"),
         // Pixiv / Reddit / Vimeo
         Case("https://www.pixiv.net/artworks/12345678", MediaKind.GALLERY, EngineKind.GALLERYDL, "12345678"),
-        Case("https://www.pixiv.net/users/12345", MediaKind.GALLERY, EngineKind.GALLERYDL, "12345"),
+        Case("https://www.pixiv.net/users/12345", MediaKind.PLAYLIST, EngineKind.GALLERYDL, null),
+        Case("https://www.pixiv.net/en/artworks/12345678", MediaKind.GALLERY, EngineKind.GALLERYDL, "12345678"),
+        Case("https://www.pixiv.net/member_illust.php?mode=medium&illust_id=12345678", MediaKind.GALLERY, EngineKind.GALLERYDL, "12345678"),
+        Case("https://www.pixiv.net/tags/%E5%A4%8F", MediaKind.PLAYLIST, EngineKind.GALLERYDL, null),
+        // Danbooru 单帖放行、批量集合延期（alpha.15）
+        Case("https://danbooru.donmai.us/posts/1234567", MediaKind.GALLERY, EngineKind.GALLERYDL, "1234567"),
+        Case("https://danbooru.donmai.us/posts/1234567?q=landscape", MediaKind.GALLERY, EngineKind.GALLERYDL, "1234567"),
+        Case("https://danbooru.donmai.us/posts?tags=landscape", MediaKind.PLAYLIST, EngineKind.GALLERYDL, null),
+        Case("https://danbooru.donmai.us/pools/12345", MediaKind.PLAYLIST, EngineKind.GALLERYDL, null),
         Case("https://www.pixiv.net/novel/show.php?id=12345", MediaKind.UNSUPPORTED, EngineKind.NONE, null),
         Case("https://www.reddit.com/r/pics/comments/abc123/title_here/", MediaKind.MIXED_POST, EngineKind.BOTH, "abc123"),
         Case("https://www.reddit.com/r/pics/", MediaKind.PLAYLIST, EngineKind.BOTH, "pics"),
@@ -128,6 +136,11 @@ object LinkRouterTest {
             "登录 URL：站点 id youtube",
             "https://youtube.com",
             SiteCatalog.loginUrlForSiteKey("youtube"),
+        )
+        h.eq(
+            "登录 URL：pixiv 定向 www（ajax host 须匹配 Cookie domain）",
+            "https://www.pixiv.net",
+            SiteCatalog.loginUrlForSiteKey("pixiv"),
         )
         h.eq(
             "登录 URL：归一化域名直接拼 https",

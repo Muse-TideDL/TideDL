@@ -33,11 +33,24 @@ object ImageEntryPolicyTest {
             ImageEntryPolicy.hintFor(route("https://www.youtube.com/watch?v=abc")).hint,
         )
         val pixivHint = ImageEntryPolicy.hintFor(route("https://www.pixiv.net/artworks/12345"))
-        h.eq("Pixiv 提示延期", ImageEntryPolicy.Hint.DEFERRED, pixivHint.hint)
-        h.check("Pixiv 延期提示带站点名", pixivHint.deferredNotice?.siteDisplayName == "Pixiv")
+        h.eq("Pixiv 单作品提示图集", ImageEntryPolicy.Hint.GALLERY, pixivHint.hint)
+        h.check("Pixiv 单作品无延期提示", pixivHint.deferredNotice == null)
+        val pixivBatchHint = ImageEntryPolicy.hintFor(route("https://www.pixiv.net/users/12345"))
+        h.eq("Pixiv 作者页提示延期", ImageEntryPolicy.Hint.DEFERRED, pixivBatchHint.hint)
+        h.check("Pixiv 延期提示带站点名", pixivBatchHint.deferredNotice?.siteDisplayName == "Pixiv")
         h.check(
-            "Pixiv 延期文案如实",
-            pixivHint.deferredNotice?.message?.contains("M2") == true,
+            "Pixiv 批量延期文案如实",
+            pixivBatchHint.deferredNotice?.message?.contains("单个作品") == true,
+        )
+        h.eq(
+            "Danbooru 单帖提示图集",
+            ImageEntryPolicy.Hint.GALLERY,
+            ImageEntryPolicy.hintFor(route("https://danbooru.donmai.us/posts/1234567")).hint,
+        )
+        h.eq(
+            "Danbooru 标签批量提示延期",
+            ImageEntryPolicy.Hint.DEFERRED,
+            ImageEntryPolicy.hintFor(route("https://danbooru.donmai.us/posts?tags=landscape")).hint,
         )
 
         // --- 预设一键下载：不静默丢图 ---
@@ -57,9 +70,19 @@ object ImageEntryPolicyTest {
             ImageEntryPolicy.presetPlan(route("https://i.redd.it/abc.png"), hasMatchingPreview = false),
         )
         h.eq(
-            "Pixiv 预设只提示不建任务",
-            ImageEntryPolicy.PresetPlan.DEFERRED_NOTICE,
+            "Pixiv 单作品预设先 probe 抽图",
+            ImageEntryPolicy.PresetPlan.PROBE_THEN_DOWNLOAD,
             ImageEntryPolicy.presetPlan(route("https://www.pixiv.net/artworks/12345"), hasMatchingPreview = false),
+        )
+        h.eq(
+            "Pixiv 作者页预设只提示不建任务",
+            ImageEntryPolicy.PresetPlan.DEFERRED_NOTICE,
+            ImageEntryPolicy.presetPlan(route("https://www.pixiv.net/users/12345"), hasMatchingPreview = false),
+        )
+        h.eq(
+            "Danbooru 单帖预设先 probe 抽图",
+            ImageEntryPolicy.PresetPlan.PROBE_THEN_DOWNLOAD,
+            ImageEntryPolicy.presetPlan(route("https://danbooru.donmai.us/posts/1234567"), hasMatchingPreview = false),
         )
         h.eq(
             "普通视频预设不变",
@@ -88,9 +111,14 @@ object ImageEntryPolicyTest {
             ImageEntryPolicy.probeFailureFallback(route("https://x.com/user/status/123"), 0),
         )
         h.eq(
-            "Pixiv probe 失败显示延期提示",
-            ImageEntryPolicy.ProbeFallback.DEFERRED_NOTICE,
+            "Pixiv 单作品 probe 失败显示真实错误",
+            ImageEntryPolicy.ProbeFallback.SHOW_ERROR,
             ImageEntryPolicy.probeFailureFallback(route("https://www.pixiv.net/artworks/12345"), 0),
+        )
+        h.eq(
+            "Pixiv 作者页 probe 失败显示延期提示",
+            ImageEntryPolicy.ProbeFallback.DEFERRED_NOTICE,
+            ImageEntryPolicy.probeFailureFallback(route("https://www.pixiv.net/users/12345"), 0),
         )
         h.eq(
             "直链图片 probe 失败按 1 张回落",

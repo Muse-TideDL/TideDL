@@ -7,6 +7,7 @@ import com.tidedl.core.engine.EngineArgsTest
 import com.tidedl.core.engine.YoutubeFailureTest
 import com.tidedl.core.frame.FrameExportPolicyTest
 import com.tidedl.core.image.ImageDownloaderTest
+import com.tidedl.core.image.GallerySitePolicyTest
 import com.tidedl.core.image.ImageEntryPolicyTest
 import com.tidedl.core.image.NativeImageExtractorTest
 import com.tidedl.core.naming.FilenameBudgetTest
@@ -60,6 +61,7 @@ fun main() {
         Batch3PolicyTest.runAll(),
         YoutubeFailureTest.runAll(),
         FrameExportPolicyTest.runAll(),
+        GallerySitePolicyTest.runAll(),
     )
     var totalPassed = 0
     var totalFailed = 0

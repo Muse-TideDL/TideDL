@@ -46,11 +46,10 @@ class NativeImageEngine(
         val result = LinkRouter.route(url)
         // 直链图片：不看站点，直接支持。
         if (NativeImageExtractor.isDirectImageUrl(result.normalizedUrl)) return true
-        // M2 延期站点：不支持（UI 应先走 M1GallerySupport.check 给提示）。
-        val host = LinkRouter.parseUrl(result.normalizedUrl)?.host
-        if (M1GallerySupport.isDeferredSite(result.site?.id) ||
-            M1GallerySupport.isDeferredHost(host)
-        ) {
+        // 延期图集（整站延期、Pixiv/Danbooru 批量等）：不支持，
+        // UI 应先走 M1GallerySupport.check 给提示。Pixiv 单作品 /
+        // Danbooru 单帖在 check 里判 Supported，下方按 kind 放行。
+        if (M1GallerySupport.check(result) is M1GalleryCheck.Deferred) {
             return false
         }
         return when (result.kind) {

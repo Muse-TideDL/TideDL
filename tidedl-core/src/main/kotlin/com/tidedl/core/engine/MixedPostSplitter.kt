@@ -113,23 +113,26 @@ object MixedPostSplitter {
      * 非混合内容的快捷路径：单引擎预览直接生成一个子任务（不分组、不改标题）。
      * 调用方在 kind != MIXED_POST 时用这个，避免为普通视频凭空建组。
      *
-     * M2 延期站点（Pixiv 等）的图集单任务不建任务：返回空计划 + 警告，
-     * 调用方展示“该站点图集将于 M2 支持”提示（见 M1GallerySupport）。
+     * 延期图集（整站延期站点、Pixiv/Danbooru 批量链接等）的单任务
+     * 不建任务：返回空计划 + 警告，调用方展示延期提示
+     * （见 M1GallerySupport）；Pixiv 单作品/Danbooru 单帖正常建任务。
      */
     fun single(probe: ProbeResult, parentTask: DownloadTask): SplitPlan {
-        val siteId = parentTask.siteId
-        if (parentTask.type == MediaKind.GALLERY && siteId != null &&
-            com.tidedl.core.image.M1GallerySupport.isDeferredSite(siteId)
-        ) {
-            val notice = com.tidedl.core.image.M1GallerySupport
-                .deferredNoticeForSite(siteId, parentTask.normalizedUrl)
-            return SplitPlan(
-                groupId = parentTask.groupId ?: parentTask.id,
-                parentUrl = parentTask.sourceUrl,
-                subtasks = emptyList(),
-                split = false,
-                warnings = listOf(notice.message),
+        if (parentTask.type == MediaKind.GALLERY) {
+            // 按链接判定（单作品放行、批量延期），不能只看 siteId。
+            val check = com.tidedl.core.image.M1GallerySupport.check(
+                com.tidedl.core.router.LinkRouter.route(parentTask.normalizedUrl),
             )
+            if (check is com.tidedl.core.image.M1GalleryCheck.Deferred) {
+                val notice = check.notice
+                return SplitPlan(
+                    groupId = parentTask.groupId ?: parentTask.id,
+                    parentUrl = parentTask.sourceUrl,
+                    subtasks = emptyList(),
+                    split = false,
+                    warnings = listOf(notice.message),
+                )
+            }
         }
         val engine = when (parentTask.type) {
             MediaKind.GALLERY -> EngineId.NATIVE_IMAGE
@@ -140,11 +143,11 @@ object MixedPostSplitter {
         // 收到一个没有对应图片请求的项）；视频任务同理只带视频项。
         val ownItems = probe.mediaItems.filter { it.preferredEngine == engine }
         if (engine == EngineId.NATIVE_IMAGE && ownItems.isEmpty()) {
-            return SplitPlan(
-                groupId = parentTask.groupId ?: parentTask.id,
-                parentUrl = parentTask.sourceUrl,
-                subtasks = emptyList(),
-                split = false,
+                return SplitPlan(
+                    groupId = parentTask.groupId ?: parentTask.id,
+                    parentUrl = parentTask.sourceUrl,
+                    subtasks = emptyList(),
+                    split = false,
                 warnings = listOf("未从该内容解析出图片，无法创建图片下载任务。"),
             )
         }

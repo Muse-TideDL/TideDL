@@ -26,6 +26,12 @@ import com.tidedl.core.preview.PreviewModel
 import com.tidedl.core.queue.DownloadTask
 import com.tidedl.core.router.LinkRouter
 import com.tidedl.core.router.MediaKind
+import com.tidedl.core.image.GalleryFailure
+import com.tidedl.core.image.GalleryLink
+import com.tidedl.core.image.GalleryParseResult
+import com.tidedl.core.image.GallerySite
+import com.tidedl.core.image.GallerySitePolicy
+import com.tidedl.core.image.GalleryWork
 import com.tidedl.core.image.ImageEntryPolicy
 import com.tidedl.core.image.M1GalleryCheck
 import com.tidedl.core.image.M1GallerySupport
@@ -33,6 +39,28 @@ import com.tidedl.core.image.UnsupportedGalleryNotice
 import com.tidedl.core.router.RouteResult
 
 private const val TAG = "TideDlBridge"
+
+/**
+ * 原生图集预览结果（alpha.15）：成功形态与 [TideDlBridge.buildPreview]
+ * 一致（ProbeResult / PreviewModel / SplitPlan），另带 [GalleryWork]
+ * 供文件名与重建使用；失败带 core 分类，UI 按 kind 映射文案。
+ */
+sealed interface SiteGalleryPreview {
+    data class Success(
+        val probe: ProbeResult,
+        val preview: PreviewModel,
+        val splitPlan: SplitPlan,
+        val work: GalleryWork,
+    ) : SiteGalleryPreview
+
+    data class Failure(
+        val site: GallerySite,
+        val failure: GalleryFailure,
+    ) : SiteGalleryPreview
+
+    /** 不是 Pixiv 单作品 / Danbooru 单帖，本流程不管。 */
+    data object NotSiteGallery : SiteGalleryPreview
+}
 
 /**
  * Stage-0 外壳桥接层：Seal 壳与 tidedl-core 之间的薄适配器。
@@ -53,7 +81,11 @@ class TideDlBridge(
     private val context: Context,
     val cookieVault: CookieVault,
     private val ytDlpEngine: YtDlpEngine = YtDlpEngine(),
+    siteGalleryFetcher: SiteGalleryFetcher? = null,
 ) {
+    /** 原生图集抓取器：Koin 注入，缺省时按同一 vault 自建。 */
+    private val siteGalleryFetcher: SiteGalleryFetcher =
+        siteGalleryFetcher ?: SiteGalleryFetcher(cookieVault)
 
     /** 入口路由：分类 + 归一化 + 兜底提示。失败不抛异常，返回 UNSUPPORTED。 */
     fun route(url: String): RouteResult = LinkRouter.route(url)
@@ -136,6 +168,65 @@ class TideDlBridge(
         (M1GallerySupport.check(route) as? M1GalleryCheck.Deferred)?.notice
 
     /**
+     * 是否原生图集单作品/单帖（alpha.15）：以 core classify 为准
+     * （路由 engine 对 Pixiv/Danbooru 仍报 GALLERYDL 占位，不可据此
+     * 判断）。作者页/标签/pool 等批量链接返回 false，走延期提示。
+     */
+    fun isSiteGallery(route: RouteResult): Boolean =
+        GallerySitePolicy.classify(route.normalizedUrl) is GalleryLink.SingleWork
+
+    /**
+     * 原生图集预览：ajax 抓取 → 与 buildPreview 同形态拼装。
+     * 不伪造 yt-dlp JSON；父任务带 title/author/封面 previewUrl/postId，
+     * 规范链接作 normalizedUrl（去分享参数，去重与重建都认它）。
+     * 阻塞网络请求，必须在 IO 线程调用。
+     */
+    fun fetchSiteGalleryPreview(route: RouteResult): SiteGalleryPreview {
+        val link = GallerySitePolicy.classify(route.normalizedUrl)
+            as? GalleryLink.SingleWork
+            ?: return SiteGalleryPreview.NotSiteGallery
+        val work = when (val result = siteGalleryFetcher.fetch(link)) {
+            is GalleryParseResult.Failure ->
+                return SiteGalleryPreview.Failure(link.site, result.failure)
+            is GalleryParseResult.Success -> result.work
+        }
+        val coverUrl = work.images.firstOrNull()?.let { it.previewUrl ?: it.url }
+        val probe = ProbeResult(
+            sourceUrl = link.canonicalUrl,
+            siteId = work.siteId,
+            title = work.title,
+            author = work.author,
+            thumbnailUrl = coverUrl,
+            mediaItems = work.images.map { it.toMediaItem() },
+            formats = emptyList(),
+            isOriginalQuality = true,
+        )
+        val preview = PreviewModel.fromProbe(
+            probe = probe,
+            images = work.images,
+            incompleteNote = work.warnings.joinToString("；").takeIf { it.isNotEmpty() },
+        )
+        val parent = DownloadTask.newQueued(
+            sourceUrl = route.normalizedUrl,
+            normalizedUrl = link.canonicalUrl,
+            engine = EngineId.NATIVE_IMAGE,
+            type = MediaKind.GALLERY,
+            siteId = work.siteId,
+            title = work.title,
+            author = work.author,
+            thumbnailUrl = coverUrl,
+            postId = work.postId,
+        )
+        val splitPlan = MixedPostSplitter.single(probe, parent)
+        Log.d(
+            TAG,
+            "原生图集预览：${work.siteId}/${work.postId} ${work.images.size} 张" +
+                if (work.warnings.isEmpty()) "" else " 警告=${work.warnings}",
+        )
+        return SiteGalleryPreview.Success(probe, preview, splitPlan, work)
+    }
+
+    /**
      * 纯图片预览（直链图片 / probe 失败后图片兜底）：不依赖 yt-dlp 格式，
      * 用合成 VideoInfo 走同一条 buildPreview，图片勾选与入队路径不变。
      */
@@ -154,17 +245,33 @@ class TideDlBridge(
         return buildPreview(route, info, rawDumpJson)
     }
 
-    /** 由预览模型的已勾选图片生成下载请求（只含 selected=true 的项）。 */
+    /**
+     * 由预览模型的已勾选图片生成下载请求（只含 selected=true 的项）。
+     * Pixiv/Danbooru 走图集文件名（标题 - 作者 - 序号，字节预算，
+     * 见 GallerySitePolicy.buildFileName）；其余站点保持序号命名。
+     */
     fun buildImageRequests(
         previewModel: PreviewModel,
         postId: String?,
         siteId: String?,
-    ): List<com.tidedl.core.image.NativeImageExtractor.ImageDownloadRequest> =
-        com.tidedl.core.image.NativeImageExtractor.buildDownloadRequests(
+    ): List<com.tidedl.core.image.NativeImageExtractor.ImageDownloadRequest> {
+        val gallerySite = GallerySite.entries.firstOrNull { it.siteId == siteId }
+        if (gallerySite != null && !postId.isNullOrBlank()) {
+            val work = GalleryWork(
+                site = gallerySite,
+                postId = postId,
+                title = previewModel.title?.takeIf { it.isNotBlank() } ?: "无标题作品",
+                author = previewModel.author?.takeIf { it.isNotBlank() } ?: "未知作者",
+                images = previewModel.images,
+            )
+            return GallerySitePolicy.buildDownloadRequests(work, selectedOnly = true)
+        }
+        return com.tidedl.core.image.NativeImageExtractor.buildDownloadRequests(
             previewModel.selectedImages,
             postId,
             siteId,
         )
+    }
 
     /** DownloadPreferences → DownloadOptions（P0 字段，Q-11）。 */
     fun mapPreferences(

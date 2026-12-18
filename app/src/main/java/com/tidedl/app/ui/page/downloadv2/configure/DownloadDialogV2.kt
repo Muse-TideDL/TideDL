@@ -852,7 +852,9 @@ private fun TideDlImageSelection(
                             .background(MaterialTheme.colorScheme.surfaceContainerHighest)
                     ) {
                         AsyncImageImpl(
-                            model = image.url,
+                            // alpha.15 图集：网格用预览图（regular/large），
+                            // 原图只在下载时拉；无预览图回退原图地址。
+                            model = image.previewUrl ?: image.url,
                             contentDescription = null,
                             modifier = Modifier.fillMaxWidth().aspectRatio(1f),
                             contentScale = ContentScale.Crop,
@@ -953,7 +955,13 @@ fun TideDlDetectionBanner(url: String, modifier: Modifier = Modifier) {
         ImageEntryPolicy.Hint.GALLERY -> stringResource(R.string.tidedl_detected_gallery)
         ImageEntryPolicy.Hint.MIXED_POST -> stringResource(R.string.tidedl_detected_mixed)
         ImageEntryPolicy.Hint.DEFERRED -> stringResource(
-            R.string.tidedl_detected_deferred,
+            // alpha.15：Pixiv/Danbooru 单作品已支持，延期只剩批量页，
+            // 文案如实区分；整站延期站点仍用 M2 文案。
+            if (hintResult.deferredNotice?.siteId in setOf("pixiv", "danbooru")) {
+                R.string.tidedl_gallery_batch_deferred
+            } else {
+                R.string.tidedl_detected_deferred
+            },
             hintResult.deferredNotice?.siteDisplayName ?: "",
         )
         ImageEntryPolicy.Hint.NONE -> return

@@ -457,4 +457,11 @@
     <string name="tidedl_playlist_empty_title">這個播放清單沒有項目</string>
     <string name="tidedl_playlist_empty_desc">返回檢查連結、登入 Cookie 或更新 yt-dlp 後再試。</string>
     <string name="tidedl_task_list_empty_hint">點右下角 + 用範本執行一條 yt-dlp 指令。</string>
+    <string name="tidedl_gallery_login_required">該作品需要登入或無權查看，請先在「設定 &gt; Cookie」登入 %1$s 後重試</string>
+    <string name="tidedl_gallery_not_found">該 %1$s 作品不存在或已被刪除</string>
+    <string name="tidedl_gallery_ugoira_unsupported">該作品是 Pixiv 動圖（ugoira），暫不支援下載</string>
+    <string name="tidedl_gallery_unsupported_media">該帖是影片或動圖檔案，暫不支援以圖片下載</string>
+    <string name="tidedl_gallery_api_changed">%1$s 介面回傳異常，可能已變更，請更新應用程式後重試</string>
+    <string name="tidedl_gallery_network_failed">網路請求失敗，請檢查網路後重試</string>
+    <string name="tidedl_gallery_batch_deferred">%1$s 作者頁、標籤、收藏等批量圖集暫不支援，請貼上單個作品/帖子連結</string>
 </resources>
