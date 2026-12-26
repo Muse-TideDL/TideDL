@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>TideMotion 手感小样</title>
+<style>
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;background:linear-gradient(180deg,#06222b,#0a3542 55%,#0d4250);color:#eaf6f8;min-height:100vh;padding:28px 18px 40px}
+.wrap{max-width:480px;margin:0 auto}
+h1{font-size:26px;margin:0 0 6px;letter-spacing:.5px}
+.sub{color:#a8ccd4;font-size:14px;line-height:1.6;margin:0 0 22px}
+.card{background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.12);border-radius:26px;padding:18px;margin-bottom:16px;backdrop-filter:blur(8px)}
+.card h2{font-size:15px;margin:0 0 4px}
+.card p{font-size:13px;color:#a8ccd4;line-height:1.6;margin:0 0 14px}
+code{color:#7fe3d0;font-size:12px}
+.seg{position:relative;display:flex;background:rgba(0,0,0,.28);border-radius:20px;padding:4px}
+.seg button{flex:1;position:relative;z-index:1;background:none;border:0;color:#cfe8ec;font-size:15px;padding:11px 0;cursor:pointer}
+.seg button.on{color:#05303c;font-weight:600}
+.thumb{position:absolute;top:4px;bottom:4px;left:4px;width:calc((100% - 8px)/3);background:linear-gradient(180deg,#bff3e6,#7fe3d0);border-radius:16px;box-shadow:0 4px 14px rgba(0,0,0,.35),inset 0 1px 0 rgba(255,255,255,.8)}
+.mode{display:flex;gap:8px;margin-bottom:16px}
+.mode button{flex:1;padding:10px;border-radius:16px;border:1px solid rgba(255,255,255,.2);background:transparent;color:#cfe8ec;font-size:14px;cursor:pointer}
+.mode button.on{background:#7fe3d0;color:#05303c;font-weight:600;border-color:transparent}
+.task{background:rgba(255,255,255,.08);border-radius:20px;padding:14px 16px;margin-bottom:10px;cursor:pointer;user-select:none;touch-action:manipulation}
+.task b{display:block;font-size:15px;margin-bottom:3px}
+.task span{font-size:12px;color:#a8ccd4}
+.bar{height:8px;background:rgba(0,0,0,.3);border-radius:99px;overflow:hidden;margin-top:10px}
+.bar i{display:block;height:100%;width:0;background:linear-gradient(90deg,#37c8b4,#7fe3d0);border-radius:99px}
+.row{display:flex;gap:8px}
+.row button{flex:1;padding:12px;border-radius:16px;border:0;background:#7fe3d0;color:#05303c;font-size:14px;font-weight:600;cursor:pointer}
+.row button.ghost{background:rgba(255,255,255,.1);color:#eaf6f8;font-weight:400}
+.list{position:relative}
+.item{background:rgba(255,255,255,.08);border-radius:18px;padding:13px 16px;margin-bottom:9px;font-size:14px;display:flex;justify-content:space-between;align-items:center}
+.item button{background:none;border:0;color:#ff9d9d;font-size:13px;cursor:pointer;padding:4px}
+.foot{font-size:12px;color:#7fa8b2;line-height:1.7;text-align:center;margin-top:6px}
+</style></head><body><div class="wrap">
+<h1>🌊 TideMotion 手感小样</h1>
+<p class="sub">昨晚方案里的弹簧参数，我做成了能直接摸的版本。切换下面两种模式，同一组交互各玩一遍，差别主要在<b>中途反向</b>和<b>落定那一下</b>。</p>
+<div class="mode">
+<button id="mSpring" class="on">弹簧（方案版）</button>
+<button id="mTween">tween 300ms（现在）</button>
+</div>
+
+<div class="card"><h2>分段控件指示器</h2>
+<p>快速连点视频 / 音频 / 图片。弹簧用 <code>dockSettle ζ=0.68, k=160</code>，带一点回弹；tween 每次都从头计时，中途改主意会顿一下。</p>
+<div class="seg" id="seg"><div class="thumb" id="thumb"></div>
+<button class="on">视频</button><button>音频</button><button>图片</button></div></div>
+
+<div class="card"><h2>任务卡按压 + 进度</h2>
+<p>按住卡片再松开（<code>press ζ=0.59, k=311</code>，缩到 0.97 回弹）。点「推进度」看进度条：弹簧平滑追赶，tween 一格一格跳。</p>
+<div class="task" id="task"><b>示例任务 · 某视频标题.mp4</b><span id="pct">0% · 0 MB / 128 MB</span>
+<div class="bar"><i id="fill"></i></div></div>
+<div class="row"><button id="go">推进度</button><button class="ghost" id="reset">重置</button></div></div>
+
+<div class="card"><h2>列表删除补位</h2>
+<p>删掉中间一项，其余项以 <code>gentle ζ=0.9, k=200</code> 平滑补位；tween 版是硬切跳版。删完可恢复。</p>
+<div class="list" id="list"></div>
+<div class="row"><button class="ghost" id="restore">恢复列表</button></div></div>
+
+<p class="foot">参数来自 UI_MOTION_PLAN_FLCLASH.md 的 TideMotion 令牌表，物理积分与 Compose spring() 同公式（质量=1）。<br>这只是手感小样，没动 TideDL 代码，也没排 alpha.16。</p>
+</div>
+<script>
+let mode='spring';
+const springs=new Set();
+function animateSpring(obj,key,target,zeta,k,onUpdate){
+  if(obj._s&&obj._s[key])springs.delete(obj._s[key]);
+  const s={obj,key,x:obj[key],v:(obj._v&&obj._v[key])||0,target,zeta,k,onUpdate,last:performance.now()};
+  (obj._s=obj._s||{})[key]=s;(obj._v=obj._v||{});
+  springs.add(s);requestAnimationFrame(tick);
+}
+function tick(now){
+  for(const s of [...springs]){
+    let dt=Math.min((now-s.last)/1000,1/30);s.last=now;
+    const steps=4,h=dt/steps;
+    for(let i=0;i<steps;i++){
+      const c=2*s.zeta*Math.sqrt(s.k);
+      const a=-s.k*(s.x-s.target)-c*s.v;
+      s.v+=a*h;s.x+=s.v*h;
+    }
+    s.obj[s.key]=s.x;s.obj._v[s.key]=s.v;s.onUpdate(s.x);
+    if(Math.abs(s.x-s.target)<0.001&&Math.abs(s.v)<0.01){
+      s.obj[s.key]=s.target;s.obj._v[s.key]=0;s.onUpdate(s.target);springs.delete(s);
+    }
+  }
+  if(springs.size)requestAnimationFrame(tick);
+}
+function animateTween(obj,key,target,ms,onUpdate){
+  if(obj._s&&obj._s[key])springs.delete(obj._s[key]);
+  const from=obj[key],t0=performance.now(),id=Symbol();
+  obj._tw=obj._tw||{};obj._tw[key]=id;
+  (function frame(now){
+    if(obj._tw[key]!==id)return;
+    let p=Math.min((now-t0)/ms,1),e=1-Math.pow(1-p,3);
+    obj[key]=from+(target-from)*e;onUpdate(obj[key]);
+    if(p<1)requestAnimationFrame(frame);
+  })(t0);
+}
+function anim(obj,key,target,zeta,k,onUpdate){
+  if(mode==='spring')animateSpring(obj,key,target,zeta,k,onUpdate);
+  else animateTween(obj,key,target,300,onUpdate);
+}
+// segmented
+const seg=document.getElementById('seg'),thumb=document.getElementById('thumb');
+const segState={i:0};
+function drawSeg(x){const w=seg.clientWidth-8;thumb.style.transform=`translateX(${x*w/3}px)`;}
+[...seg.querySelectorAll('button')].forEach((b,i)=>b.onclick=()=>{
+  seg.querySelectorAll('button').forEach(x=>x.classList.remove('on'));b.classList.add('on');
+  anim(segState,'i',i,0.68,160,drawSeg);
+});
+drawSeg(0);addEventListener('resize',()=>drawSeg(segState.i));
+// press + progress
+const task=document.getElementById('task'),fill=document.getElementById('fill'),pct=document.getElementById('pct');
+const pressState={s:1},progState={p:0};
+const drawPress=v=>task.style.transform=`scale(${v})`;
+task.addEventListener('pointerdown',()=>anim(pressState,'s',0.97,0.59,311,drawPress));
+['pointerup','pointerleave','pointercancel'].forEach(e=>task.addEventListener(e,()=>anim(pressState,'s',1,0.59,311,drawPress)));
+function drawProg(p){fill.style.width=p+'%';pct.textContent=`${Math.round(p)}% · ${Math.round(p*1.28)} MB / 128 MB`;}
+document.getElementById('go').onclick=()=>{
+  const steps=[18,37,55,71,86,100];let i=0;
+  const iv=setInterval(()=>{anim(progState,'p',steps[i],0.9,200,drawProg);if(++i>=steps.length)clearInterval(iv);},420);
+};
+document.getElementById('reset').onclick=()=>anim(progState,'p',0,0.9,200,drawProg);
+// list
+const list=document.getElementById('list');
+const names=['历史记录 A · 已完成','历史记录 B · 已完成','历史记录 C · 已完成','历史记录 D · 已完成'];
+function renderList(){
+  list.innerHTML='';
+  names.forEach(n=>{
+    const d=document.createElement('div');d.className='item';
+    d.innerHTML=`<span>${n}</span><button>删除</button>`;
+    d.querySelector('button').onclick=()=>{
+      const siblings=[...list.children].slice([...list.children].indexOf(d)+1);
+      const h=d.offsetHeight+9;
+      d.style.transition='opacity .18s';d.style.opacity='0';
+      setTimeout(()=>d.remove(),180);
+      siblings.forEach(s=>{
+        const st={y:-h};
+        s.style.transform=`translateY(${-h}px)`;
+        anim(st,'y',0,0.9,200,v=>s.style.transform=v?`translateY(${v}px)`:'');
+      });
+    };
+    list.appendChild(d);
+  });
+}
+renderList();
+document.getElementById('restore').onclick=renderList;
+// mode
+const ms=document.getElementById('mSpring'),mt=document.getElementById('mTween');
+ms.onclick=()=>{mode='spring';ms.classList.add('on');mt.classList.remove('on');};
+mt.onclick=()=>{mode='tween';mt.classList.add('on');ms.classList.remove('on');};
+</script></body></html>

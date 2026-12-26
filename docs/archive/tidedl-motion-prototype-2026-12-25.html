@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>拾潮 TideDL · alpha.16 动效原型</title>
+<style>
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;background:linear-gradient(160deg,#06222b,#0a3644 55%,#0d4a56);color:#eaf6f7;min-height:100vh;padding:22px 16px 40px}
+.wrap{max-width:430px;margin:0 auto}
+h1{font-size:21px;margin:0 0 6px;font-weight:650}
+.sub{font-size:13.5px;line-height:1.65;color:#b9d8dc;margin:0 0 16px}
+.mode{display:flex;background:rgba(255,255,255,.09);border:1px solid rgba(255,255,255,.14);border-radius:26px;padding:4px;position:relative;margin-bottom:14px}
+.mode button{flex:1;border:0;background:none;color:#cfe8ea;font-size:14px;padding:9px 0;position:relative;z-index:1;cursor:pointer}
+.mode button.on{color:#07303c;font-weight:650}
+#modePill{position:absolute;top:4px;bottom:4px;border-radius:22px;background:#9fe3dd;left:4px;width:calc(50% - 4px)}
+.phone{background:#0b1e26;border:1px solid rgba(255,255,255,.16);border-radius:38px;padding:14px;box-shadow:0 24px 60px rgba(0,0,0,.45);overflow:hidden;position:relative}
+.screen{position:relative;height:560px;overflow:hidden;border-radius:28px;background:linear-gradient(180deg,#102b36,#0c222c)}
+.page{position:absolute;inset:0;padding:20px 18px 92px;overflow:hidden}
+#pageSettings{transform:translateX(105%);background:linear-gradient(180deg,#122e3a,#0c222c);box-shadow:-18px 0 40px rgba(0,0,0,.35)}
+.top{display:flex;align-items:center;justify-content:space-between;margin-bottom:16px}
+.logo{font-size:24px;font-weight:700}.logo span{color:#7fd8cf;font-size:13px;font-weight:500;margin-left:6px}
+.gear{border:0;background:rgba(255,255,255,.09);color:#eaf6f7;width:38px;height:38px;border-radius:19px;font-size:17px;cursor:pointer}
+.input{background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.1);border-radius:24px;padding:13px 15px;font-size:13px;color:#9fc3c9;margin-bottom:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.seg{display:flex;background:rgba(255,255,255,.07);border-radius:24px;padding:4px;position:relative;margin-bottom:16px}
+.seg button{flex:1;border:0;background:none;color:#cfe8ea;font-size:14px;padding:9px 0;position:relative;z-index:1;cursor:pointer}
+.seg button.on{color:#07303c;font-weight:650}
+#segPill{position:absolute;top:4px;bottom:4px;border-radius:20px;background:linear-gradient(180deg,#b8efe9,#7fd8cf);box-shadow:inset 0 1px 0 rgba(255,255,255,.8),0 4px 14px rgba(0,0,0,.25)}
+.card{background:rgba(255,255,255,.065);border:1px solid rgba(255,255,255,.08);border-radius:26px;padding:15px 16px;margin-bottom:11px;cursor:pointer;transform-origin:center;overflow:hidden}
+.card h3{margin:0 0 5px;font-size:15px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.meta{font-size:12.5px;color:#9fc3c9;font-variant-numeric:tabular-nums;display:flex;justify-content:space-between}
+.bar{height:6px;border-radius:3px;background:rgba(255,255,255,.12);margin-top:11px;overflow:hidden}
+.bar i{display:block;height:100%;width:0;border-radius:3px;background:linear-gradient(90deg,#57c8bd,#a5ecdf)}
+.del{float:right;border:0;background:rgba(255,120,120,.14);color:#ffb3b3;border-radius:14px;padding:4px 10px;font-size:12px;cursor:pointer}
+.group{background:rgba(255,255,255,.065);border:1px solid rgba(255,255,255,.08);border-radius:26px;overflow:hidden;margin-bottom:18px}
+.row{display:flex;justify-content:space-between;align-items:center;min-height:52px;padding:0 16px;font-size:14.5px;border-bottom:1px solid rgba(255,255,255,.07)}
+.row:last-child{border-bottom:0}.row em{font-style:normal;color:#8fb8be;font-size:13px}
+.glabel{font-size:12.5px;color:#8fb8be;margin:0 4px 8px}
+.back{border:0;background:none;color:#7fd8cf;font-size:15px;padding:0;cursor:pointer;margin-bottom:14px}
+h2{font-size:21px;margin:0 0 18px}
+.dock{position:absolute;left:18px;right:18px;bottom:16px;height:62px;border-radius:31px;display:flex;align-items:center;justify-content:space-between;padding:0 8px 0 20px;background:#123845;border:1px solid rgba(255,255,255,.1);transition:background .3s;z-index:5}
+.dock.glass{background:rgba(160,225,220,.20);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);border-top:1px solid rgba(255,255,255,.55);box-shadow:0 14px 34px rgba(0,0,0,.35)}
+.dock b{font-size:14px;font-weight:600}
+#dlBtn{border:0;border-radius:24px;padding:13px 22px;font-size:15px;font-weight:650;background:linear-gradient(180deg,#b8efe9,#6fd0c5);color:#07303c;cursor:pointer}
+.toggles{display:flex;gap:9px;margin-top:14px}
+.toggles button{flex:1;border:1px solid rgba(255,255,255,.18);background:rgba(255,255,255,.07);color:#eaf6f7;border-radius:22px;padding:11px 6px;font-size:13.5px;cursor:pointer}
+.toggles button.on{background:#9fe3dd;color:#07303c;font-weight:650;border-color:transparent}
+.note{font-size:13px;line-height:1.7;color:#b9d8dc;margin:14px 2px 0}
+.note b{color:#eaf6f7}
+</style></head><body><div class="wrap">
+<h1>拾潮 alpha.16 动效原型</h1>
+<p class="sub">把 12 月 19 日那份借鉴 FlClash 的方案做成了能摸的版本，参数就是方案里的 TideMotion 令牌。先切到「现状」点一遍，再切回「alpha.16 弹簧」对比——尤其试页面推入到一半就返回，弹簧能中途反向不跳变，tween 不能。</p>
+<div class="mode"><div id="modePill"></div>
+<button id="mSpring" class="on">alpha.16 弹簧</button><button id="mTween">现状 tween</button></div>
+
+<div class="phone"><div class="screen">
+<section class="page" id="pageHome">
+  <div class="top"><div class="logo">拾潮<span>TideDL</span></div><button class="gear" id="gear" aria-label="设置">⚙</button></div>
+  <div class="input">https://www.pixiv.net/artworks/…</div>
+  <div class="seg" id="seg"><div id="segPill"></div>
+    <button class="on">视频</button><button>音频</button><button>图片</button></div>
+  <div id="tasks">
+    <div class="card pressable"><button class="del">删除</button><h3>海边小镇的黄昏 · 4K 原画</h3>
+      <div class="meta"><span>MP4 · 248 MB</span><span id="pct">0%</span></div>
+      <div class="bar"><i id="prog"></i></div></div>
+    <div class="card pressable"><button class="del">删除</button><h3>混合帖：3 张原图 + 1 条视频</h3>
+      <div class="meta"><span>图文混合 · 已完成</span><span>100%</span></div>
+      <div class="bar"><i style="width:100%"></i></div></div>
+    <div class="card pressable"><button class="del">删除</button><h3>Pixiv 多页作品 · 勾选 6 张原图</h3>
+      <div class="meta"><span>PNG 原图 · 排队中</span><span>—</span></div>
+      <div class="bar"><i style="width:0"></i></div></div>
+  </div>
+</section>
+
+<section class="page" id="pageSettings">
+  <button class="back" id="back">‹ 返回</button><h2>设置</h2>
+  <p class="glabel">下载</p>
+  <div class="group">
+    <div class="row">下载目录<em>Pictures/TideDL</em></div>
+    <div class="row">同时下载<em>3 个任务</em></div>
+    <div class="row">yt-dlp<em>2026.12.12</em></div>
+  </div>
+  <p class="glabel">外观</p>
+  <div class="group">
+    <div class="row">主题色<em>潮汐青</em></div>
+    <div class="row">仿玻璃悬浮栏<em>默认关</em></div>
+    <div class="row">动效<em>TideMotion 弹簧</em></div>
+  </div>
+  <p class="note">内嵌分组列表 + 连续圆角（超椭圆），行高 52dp。这一页就是 alpha.16 设置页的样子。</p>
+</section>
+
+<div class="dock" id="dock"><b id="dockLabel">已选：视频</b><button id="dlBtn">开始下载</button></div>
+</div></div>
+
+<div class="toggles">
+<button id="glassBtn">仿玻璃悬浮栏（alpha.17 预览）</button>
+<button id="resetBtn">恢复任务卡</button>
+</div>
+<p class="note"><b>可以试的四处：</b>① 视频/音频/图片切换，指示器以 dockSettle 弹簧滑动带一点回弹；② 点 ⚙ 进设置页，推入到一半立刻点返回；③ 按住任务卡，松开看 press 弹簧回弹；④ 点「开始下载」，进度与百分比以弹簧平滑推进、数字等宽不抖。删一张卡，其余平滑补位。</p>
+<p class="note">这只是手感原型，不动 alpha.15 的验收顺序：你确认真机没问题后，才轮到决定 alpha.16 是否按这个手感开工。包体增量目标仍是 &lt;200KB，不引新库。</p>
+</div>
+<script>
+// 弹簧积分器：参数与 UI_MOTION_PLAN_FLCLASH.md 的 TideMotion 令牌一致
+const TOKENS={pagePush:{z:1.0,k:440},sheetSettle:{z:.85,k:250},dockSettle:{z:.68,k:160},press:{z:.59,k:311},gentle:{z:.9,k:200}};
+let springMode=true;
+function spring(obj,prop,target,token,done){
+  cancelAnimationFrame(obj._raf&&obj._raf[prop]);
+  obj._raf=obj._raf||{};let x=obj[prop],v=obj['_v_'+prop]||0,last=performance.now();
+  const step=now=>{let dt=Math.min((now-last)/1000,.032);last=now;
+    const a=-token.k*(x-target)-2*token.z*Math.sqrt(token.k)*v;
+    v+=a*dt;x+=v*dt;obj[prop]=x;obj['_v_'+prop]=v;
+    if(Math.abs(x-target)<.001&&Math.abs(v)<.01){obj[prop]=target;obj['_v_'+prop]=0;done&&done();return;}
+    obj._raf[prop]=requestAnimationFrame(step);};
+  obj._raf[prop]=requestAnimationFrame(step);
+}
+function tween(obj,prop,target,ms,done){ // 现状：300ms FastOutSlowIn，中途反向会跳
+  cancelAnimationFrame(obj._raf&&obj._raf[prop]);obj._raf=obj._raf||{};
+  const from=obj[prop],t0=performance.now();
+  const step=now=>{let p=Math.min((now-t0)/ms,1);
+    const e=p<.5?4*p*p*p:1-Math.pow(-2*p+2,3)/2;
+    obj[prop]=from+(target-from)*e;
+    if(p<1)obj._raf[prop]=requestAnimationFrame(step);else done&&done();};
+  obj._raf[prop]=requestAnimationFrame(step);
+}
+const $=id=>document.getElementById(id);
+// 模式切换
+const modeState={x:0};Object.defineProperty(modeState,'x',{get(){return this._x||0},set(v){this._x=v;$('modePill').style.left=(4+v*($('modePill').parentElement.clientWidth/2-4))+'px';}});
+function setMode(s){springMode=s;$('mSpring').classList.toggle('on',s);$('mTween').classList.toggle('on',!s);
+  spring(modeState,'x',s?0:1,TOKENS.dockSettle);}
+$('mSpring').onclick=()=>setMode(true);$('mTween').onclick=()=>setMode(false);
+// 分段控件
+const seg=$('seg'),pill=$('segPill'),segBtns=[...seg.querySelectorAll('button')];
+const segState={x:0};Object.defineProperty(segState,'x',{get(){return this._x||0},set(v){this._x=v;
+  const w=(seg.clientWidth-8)/3;pill.style.left=(4+v*w)+'px';pill.style.width=w+'px';}});
+segState.x=0;addEventListener('resize',()=>segState.x=segState.x);
+segBtns.forEach((b,i)=>b.onclick=()=>{segBtns.forEach(x=>x.classList.remove('on'));b.classList.add('on');
+  $('dockLabel').textContent='已选：'+b.textContent;
+  springMode?spring(segState,'x',i,TOKENS.dockSettle):tween(segState,'x',i,300);});
+// 页面推入/返回（可打断是关键）
+const pageState={x:1.05};Object.defineProperty(pageState,'x',{get(){return this._x},set(v){this._x=v;
+  $('pageSettings').style.transform='translateX('+(v*100)+'%)';
+  $('pageHome').style.transform='translateX('+((1-Math.min(Math.max(1-v,0),1))*-30)+'%)';
+  $('pageHome').style.filter='brightness('+(1-(1-Math.min(Math.max(v,0),1))*.1)+')';}});
+pageState.x=1.05;
+const goPage=open=>{const t=open?0:1.05;
+  springMode?spring(pageState,'x',t,TOKENS.pagePush):tween(pageState,'x',t,300);};
+$('gear').onclick=()=>goPage(true);$('back').onclick=()=>goPage(false);
+// 按压反馈
+document.querySelectorAll('.pressable').forEach(card=>{
+  const st={s:1};Object.defineProperty(st,'s',{get(){return this._s||1},set(v){this._s=v;card.style.transform='scale('+v+')';}});
+  card.addEventListener('pointerdown',e=>{if(e.target.classList.contains('del'))return;
+    springMode?spring(st,'s',.97,TOKENS.press):tween(st,'s',.97,100);});
+  ['pointerup','pointerleave','pointercancel'].forEach(ev=>card.addEventListener(ev,()=>{
+    springMode?spring(st,'s',1,TOKENS.press):tween(st,'s',1,150);}));
+});
+// 删除补位
+document.querySelectorAll('.del').forEach(btn=>btn.onclick=e=>{e.stopPropagation();
+  const card=btn.closest('.card'),h=card.offsetHeight;
+  card.style.height=h+'px';card.style.transition='height .45s cubic-bezier(.22,1.2,.36,1),opacity .3s,margin .45s,padding .45s';
+  requestAnimationFrame(()=>{card.style.height='0';card.style.opacity='0';card.style.marginBottom='0';card.style.paddingTop='0';card.style.paddingBottom='0';});
+  setTimeout(()=>card.style.display='none',480);});
+$('resetBtn').onclick=()=>document.querySelectorAll('.card').forEach(c=>{
+  c.style.cssText='';c.style.display='';});
+// 进度弹簧
+const progState={p:0};Object.defineProperty(progState,'p',{get(){return this._p||0},set(v){this._p=v;
+  $('prog').style.width=v+'%';$('pct').textContent=Math.round(v)+'%';}});
+let downloading=false;
+$('dlBtn').onclick=()=>{if(downloading)return;downloading=true;progState.p=0;
+  $('dlBtn').textContent='下载中…';
+  const targets=[18,42,57,83,100];let i=0;
+  const next=()=>{if(i>=targets.length){$('dlBtn').textContent='已完成 ✓';downloading=false;
+      setTimeout(()=>$('dlBtn').textContent='开始下载',1600);return;}
+    springMode?spring(progState,'p',targets[i++],TOKENS.gentle,()=>setTimeout(next,260))
+              :tween(progState,'p',targets[i++],420,()=>setTimeout(next,260));};
+  next();};
+// 仿玻璃预览
+$('glassBtn').onclick=()=>{const on=$('dock').classList.toggle('glass');
+  $('glassBtn').classList.toggle('on',on);};
+</script></body></html>
